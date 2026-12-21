@@ -1,0 +1,274 @@
+{
+const CATS={
+  games:{label:'Video games',one:'video game',sub:'Series or studio',shape:'3/4',c:'var(--games)',src:'IGDB',groups:[
+    ['mode','Play style',['Co-op','Versus','Take turns','Party']],
+    ['where','Where',['Couch','Online']],
+    ['platform','Platform',['Switch','PlayStation','Xbox','PC','Retro']],
+    ['len','Session',['Quick','One evening','Ongoing']]]},
+  vinyl:{label:'Vinyl',one:'record',sub:'Artist',shape:'1/1',c:'var(--vinyl)',src:'Discogs',groups:[
+    ['mood','Mood',['Chill','Romantic','Upbeat','Dance','Moody']],
+    ['genre','Genre',['Jazz','Soul & R&B','Rock','Pop','Hip-hop','Electronic','Indie','Classical','Country','Other']],
+    ['era','Era',['Pre-70s','70s','80s','90s','2000s','2010s+']]]},
+  board:{label:'Board games',one:'board game',sub:'Publisher',shape:'1/1',c:'var(--board)',src:'BoardGameGeek',groups:[
+    ['mode','Play style',['Co-op','Versus','Team']],
+    ['players','Players',['Great at 2','Better with more']],
+    ['len','Length',['Under 30 min','30–60 min','60+ min']],
+    ['weight','Weight',['Light','Medium','Heavy']]]}
+};
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const today=()=>{const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
+const fmtDate=s=>{if(!s)return'';const[y,m,d]=s.split('-').map(Number);return new Date(y,m-1,d).toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'})};
+const heart='<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 21s-7.5-4.6-9.6-9.2C.9 8.4 3 4.5 6.8 4.5c2.1 0 3.6 1.1 5.2 3 1.6-1.9 3.1-3 5.2-3 3.8 0 5.9 3.9 4.4 7.3C19.5 16.4 12 21 12 21z"/></svg>';
+const xIcon='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>';
+
+/* ---- server calls ---- */
+async function api(path,opts={}){
+  const r=await fetch(path,{...opts,headers:opts.body&&!(opts.body instanceof Blob)?{'Content-Type':'application/json',...opts.headers}:opts.headers});
+  let j=null;try{j=await r.json()}catch(e){}
+  if(!r.ok)throw new Error(j?.error||'The server could not be reached.');
+  return j;
+}
+const putItem=(id,data)=>api('/api/items/'+encodeURIComponent(id),{method:'PUT',body:JSON.stringify(data)});
+
+let items=new Map(),loaded=false,lookupOn={};
+let view={cat:'games',f:{},fav:false,fresh:false,q:''};
+try{const d=JSON.parse(localStorage.getItem('nightin-view'));if(d&&CATS[d.cat])view={cat:d.cat,f:d.f||{},fav:!!d.fav,fresh:!!d.fresh,q:d.q||''}}catch(e){}
+const saveView=()=>{try{localStorage.setItem('nightin-view',JSON.stringify(view))}catch(e){}};
+
+const imgUrl=it=>it.img?'/img/'+encodeURIComponent(it.img):'';
+const coverHTML=(it,extra='')=>{const c=CATS[it.cat];const u=imgUrl(it);
+  return `<div class="cover" style="aspect-ratio:${c.shape};--acc:${c.c}">${u?`<img src="${esc(u)}" alt="" loading="lazy">`:`<div class="ph">${esc(it.title)}</div>`}${extra}</div>`};
+const tagList=it=>{const c=CATS[it.cat];const out=[];c.groups.forEach(([k])=>(it.tags?.[k]||[]).forEach(v=>out.push(v)));(it.custom||[]).forEach(v=>out.push(v));return out};
+
+function filtered(){
+  const q=view.q.trim().toLowerCase();
+  return [...items.values()].filter(it=>{
+    if(it.cat!==view.cat)return false;
+    if(view.fav&&!it.fav)return false;
+    if(view.fresh&&it.played)return false;
+    for(const[k,vals]of Object.entries(view.f)){if(!vals.length)continue;
+      const have=k==='_custom'?(it.custom||[]):(it.tags?.[k]||[]);
+      if(!vals.some(v=>have.includes(v)))return false}
+    if(q&&![it.title,it.sub,it.notes,it.year,...tagList(it)].join(' ').toLowerCase().includes(q))return false;
+    return true
+  }).sort((a,b)=>(a.title||'').localeCompare(b.title||'',undefined,{sensitivity:'base'}))
+}
+
+function renderTabs(){
+  const n=k=>[...items.values()].filter(i=>i.cat===k).length;
+  $('tabs').innerHTML=Object.entries(CATS).map(([k,c])=>`<button class="tab" role="tab" data-cat="${k}" style="--c:${c.c}" aria-selected="${view.cat===k}"><i></i>${c.label}<small>${loaded?n(k):''}</small></button>`).join('');
+}
+function renderFilters(){
+  const c=CATS[view.cat];
+  const customs=[...new Set([...items.values()].filter(i=>i.cat===view.cat).flatMap(i=>i.custom||[]))].sort();
+  const rows=c.groups.map(g=>g);
+  if(customs.length)rows.push(['_custom','Your tags',customs]);
+  const any=Object.values(view.f).some(v=>v.length)||view.fav||view.fresh;
+  $('filters').innerHTML=rows.map(([k,l,opts])=>`<div class="frow"><b>${esc(l)}</b>${opts.map(o=>`<button class="chip" data-g="${esc(k)}" data-v="${esc(o)}" aria-pressed="${(view.f[k]||[]).includes(o)}">${esc(o)}</button>`).join('')}</div>`).join('')+
+    `<div class="frow"><b>Show</b><button class="chip" data-t="fav" aria-pressed="${view.fav}">Favorites</button><button class="chip" data-t="fresh" aria-pressed="${view.fresh}">Haven't tried yet</button>${any?'<button class="chip clear" data-t="clear">Clear filters</button>':''}</div>`;
+}
+function renderGrid(){
+  const list=filtered(),c=CATS[view.cat];
+  const total=[...items.values()].filter(i=>i.cat===view.cat).length;
+  $('count').textContent=loaded?(list.length===total?`${total} ${total===1?c.one:c.one+'s'}`:`${list.length} of ${total} shown`):'';
+  const g=$('grid');g.className='grid '+view.cat;
+  if(!loaded){g.innerHTML='';return}
+  if(!total){g.innerHTML=`<div class="empty"><h2>No ${c.one}s yet</h2><p>${lookupOn[view.cat]?`Add one and look it up by name to pull in the cover.`:`Add your first one with a photo of the cover.`}</p><button class="btn pri" data-act="add">Add a ${c.one}</button></div>`;return}
+  if(!list.length){g.innerHTML=`<div class="empty"><h2>Nothing matches</h2><p>Try turning off a filter or two.</p><button class="btn pri" data-act="clear">Clear filters</button></div>`;return}
+  g.innerHTML=list.map(it=>`<button class="card" data-id="${esc(it.id)}">${coverHTML(it,(it.fav?`<span class="fav">${heart}</span>`:'')+(!it.played?'<span class="new">New to us</span>':''))}<h3>${esc(it.title)}</h3>${it.sub?`<p>${esc(it.sub)}</p>`:''}</button>`).join('');
+}
+function render(){document.body.dataset.cat=view.cat;if($('q').value!==view.q)$('q').value=view.q;renderTabs();renderFilters();renderGrid()}
+
+let statusT=null;
+const status=(msg,ms)=>{const s=$('status');s.hidden=!msg;s.textContent=msg||'';clearTimeout(statusT);if(msg&&ms)statusT=setTimeout(()=>status(''),ms)};
+
+/* ---- dialogs ---- */
+const dlg=$('dlg'),body=$('dbody');
+const open=html=>{body.innerHTML=html;if(!dlg.open)dlg.showModal();body.scrollTop=0};
+const close=()=>dlg.open&&dlg.close();
+dlg.addEventListener('click',e=>{if(e.target===dlg)close()});
+
+function showDetail(id){
+  const it=items.get(id);if(!it)return;const c=CATS[it.cat];
+  open(`<div class="dhead"><span class="count">${esc(c.label)}</span><button class="x" data-act="close" aria-label="Close">${xIcon}</button></div>
+  <div class="detail">${coverHTML(it)}<div class="meta"><h2>${esc(it.title)}</h2>${it.sub||it.year?`<p class="sub">${esc([it.sub,it.year].filter(Boolean).join(' · '))}</p>`:''}
+  <div class="tags">${tagList(it).map(t=>`<span class="tag">${esc(t)}</span>`).join('')}</div>
+  ${it.notes?`<p class="notes">${esc(it.notes)}</p>`:''}
+  <p class="played">${it.played?'Last picked '+esc(fmtDate(it.played)):"You haven't tried this one together yet."}</p>
+  <div class="acts"><button class="btn pri" data-act="tonight" data-id="${esc(id)}">We're doing this tonight</button><button class="btn soft" data-act="fav" data-id="${esc(id)}">${it.fav?'Unfavorite':'Favorite'}</button><button class="btn soft" data-act="edit" data-id="${esc(id)}">Edit</button><button class="btn danger" data-act="del" data-id="${esc(id)}">Delete</button></div>
+  </div></div>`);
+}
+
+/* ---- add / edit form ---- */
+let draft=null;
+function showForm(id){
+  const it=id?items.get(id):null;
+  draft={id:id||null,cat:it?.cat||view.cat,title:it?.title||'',sub:it?.sub||'',year:it?.year||null,notes:it?.notes||'',tags:JSON.parse(JSON.stringify(it?.tags||{})),custom:(it?.custom||[]).join(', '),img:it?.img||null,file:null,preview:null,remote:null,
+    lq:'',results:null,picked:-1,looking:false,lerr:''};
+  drawForm();
+  if(!id&&lookupOn[draft.cat])setTimeout(()=>$('lq')?.focus(),50);
+}
+function lookupHTML(d,c){
+  if(!lookupOn[d.cat])return`<p class="look hint">Lookup for ${esc(c.label.toLowerCase())} isn't set up yet. Add a ${esc(c.src)} key on the server to turn it on. You can still add a photo below.</p>`;
+  let res='';
+  if(d.looking)res='<p class="hint">Searching…</p>';
+  else if(d.lerr)res=`<p class="err">${esc(d.lerr)}</p>`;
+  else if(d.results&&!d.results.length)res='<p class="hint">No matches. Try fewer words, or fill it in by hand below.</p>';
+  else if(d.results)res=`<div class="res">${d.results.map((r,i)=>`<button type="button" data-pick="${i}" aria-pressed="${d.picked===i}">${r.thumb?`<img src="${esc(r.thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer">`:'<span class="noimg"></span>'}<b>${esc(r.title)}</b><small>${esc([r.sub,r.detail].filter(Boolean).join(' · '))}</small></button>`).join('')}</div><p class="hint">Tap the right one to fill in the cover and details.</p>`;
+  return`<div class="look"><div class="row"><input id="lq" type="search" enterkeyhint="search" placeholder="Look up a ${esc(c.one)} on ${esc(c.src)}" value="${esc(d.lq)}" autocomplete="off"><button type="button" class="btn pri" data-act="look">Search</button></div>${res}</div>`;
+}
+function drawForm(err=''){
+  const d=draft,c=CATS[d.cat];
+  const prev=d.preview||d.remote||(d.img?'/img/'+encodeURIComponent(d.img):'');
+  open(`<div class="dhead"><h2>${d.id?'Edit':'Add'} ${esc(c.one)}</h2><button class="x" type="button" data-act="close" aria-label="Close">${xIcon}</button></div>
+  <form id="form">
+  <div class="grp"><b>Category</b><div class="seg">${Object.entries(CATS).map(([k,cc])=>`<button type="button" class="chip" data-fcat="${k}" aria-pressed="${d.cat===k}">${cc.label}</button>`).join('')}</div></div>
+  ${lookupHTML(d,c)}
+  <div class="two">
+    <label class="photo"><span class="field"><span>Cover</span></span><div class="cover" style="aspect-ratio:${c.shape}">${prev?`<img src="${esc(prev)}" alt="" referrerpolicy="no-referrer">`:'<div class="ph">Tap to take a photo or choose one</div>'}</div><input type="file" id="file" accept="image/*"><p class="src">${d.remote?'Cover from '+esc(c.src)+'. Tap to use your own photo instead.':'You can also paste a copied image.'}</p></label>
+    <div style="display:grid;gap:14px">
+      <label class="field"><span>Title</span><input id="f-title" required value="${esc(d.title)}" autocomplete="off"></label>
+      <label class="field"><span>${esc(c.sub)} (optional)</span><input id="f-sub" value="${esc(d.sub)}" autocomplete="off"></label>
+      <label class="field"><span>Year (optional)</span><input id="f-year" inputmode="numeric" value="${esc(d.year||'')}" autocomplete="off"></label>
+    </div>
+  </div>
+  ${c.groups.map(([k,l,opts])=>`<div class="grp"><b>${esc(l)}</b><div class="seg">${opts.map(o=>`<button type="button" class="chip" data-fg="${k}" data-v="${esc(o)}" aria-pressed="${(d.tags[k]||[]).includes(o)}">${esc(o)}</button>`).join('')}</div></div>`).join('')}
+  <label class="field"><span>Your own tags, separated by commas (optional)</span><input id="f-custom" value="${esc(d.custom)}" placeholder="e.g. Christmas, Rainy day, Wishlist" autocomplete="off"></label>
+  <label class="field"><span>Notes (optional)</span><textarea id="f-notes">${esc(d.notes)}</textarea></label>
+  ${err?`<p class="err">${esc(err)}</p>`:''}
+  <div class="acts"><button class="btn pri" type="submit" id="saveBtn">Save</button>${d.id?'':'<button class="btn soft" type="button" data-act="saveMore">Save &amp; add another</button>'}<button class="btn soft" type="button" data-act="close">Cancel</button></div>
+  </form>`);
+}
+const syncDraft=()=>{if(!draft||!$('f-title'))return;draft.title=$('f-title').value;draft.sub=$('f-sub').value;draft.custom=$('f-custom').value;draft.notes=$('f-notes').value;
+  const y=parseInt($('f-year').value,10);draft.year=y>1800&&y<2200?y:null;if($('lq'))draft.lq=$('lq').value};
+
+async function lookup(){
+  syncDraft();const d=draft;const q=d.lq.trim();if(!q)return;
+  d.looking=true;d.lerr='';d.results=null;d.picked=-1;drawForm();
+  try{const r=await api('/api/lookup?cat='+d.cat+'&q='+encodeURIComponent(q));if(draft!==d)return;d.results=r}
+  catch(e){if(draft!==d)return;d.lerr=e.message}
+  d.looking=false;drawForm();
+}
+function pickResult(i){
+  syncDraft();const d=draft,r=d.results?.[i];if(!r)return;
+  d.picked=i;d.title=r.title;d.sub=r.sub||d.sub;d.year=r.year||d.year;
+  for(const[k,v]of Object.entries(r.tags||{})){const a=d.tags[k]||[];d.tags[k]=[...new Set([...a,...v])]}
+  if(r.cover&&!d.file){d.remote=r.cover}
+  drawForm();
+}
+
+async function shrink(file){
+  const url=URL.createObjectURL(file);
+  try{
+    const img=await new Promise((res,rej)=>{const i=new Image();i.onload=()=>res(i);i.onerror=()=>rej(new Error("That image couldn't be read. Try a JPEG or PNG."));i.src=url});
+    const s=Math.min(1,1200/Math.max(img.naturalWidth,img.naturalHeight));
+    const cv=document.createElement('canvas');cv.width=Math.round(img.naturalWidth*s);cv.height=Math.round(img.naturalHeight*s);
+    cv.getContext('2d').drawImage(img,0,0,cv.width,cv.height);
+    return await new Promise(r=>cv.toBlob(r,'image/jpeg',.86));
+  }finally{URL.revokeObjectURL(url)}
+}
+
+async function save(more){
+  syncDraft();const d=draft;
+  if(!d.title.trim()){drawForm('Give it a title first.');return}
+  const b=$('saveBtn');b.disabled=true;b.textContent='Saving…';
+  try{
+    let img=d.img;
+    if(d.file){const blob=await shrink(d.file);img=(await api('/api/images',{method:'POST',body:blob,headers:{'Content-Type':'image/jpeg'}})).img}
+    else if(d.remote){img=(await api('/api/images/fetch',{method:'POST',body:JSON.stringify({url:d.remote})})).img}
+    const c=CATS[d.cat],tags={};
+    c.groups.forEach(([k])=>{if(d.tags[k]?.length)tags[k]=d.tags[k]});
+    const prev=d.id?items.get(d.id):null;
+    const data={cat:d.cat,title:d.title.trim(),sub:d.sub.trim(),year:d.year,notes:d.notes.trim(),tags,custom:d.custom.split(',').map(s=>s.trim()).filter(Boolean),img:img||null,fav:!!prev?.fav,played:prev?.played||null};
+    const saved=d.id?await putItem(d.id,data):await api('/api/items',{method:'POST',body:JSON.stringify(data)});
+    items.set(saved.id,saved);view.cat=d.cat;saveView();render();
+    if(more){showForm();status(`Added ${saved.title}.`,3000)}
+    else{draft=null;showDetail(saved.id)}
+  }catch(e){drawForm(e.message||'Could not save. Try again.')}
+}
+
+async function patch(id,fields){
+  const it=items.get(id);if(!it)return;
+  const next={...it,...fields};items.set(id,next);render();
+  try{items.set(id,await putItem(id,next))}catch(e){items.set(id,it);render();status('Could not save that change. Is the server on?',5000)}
+}
+
+let delArm=null;
+async function del(id,btn){
+  if(delArm!==id){delArm=id;btn.textContent='Tap again to delete';return}
+  delArm=null;
+  try{await api('/api/items/'+encodeURIComponent(id),{method:'DELETE'});items.delete(id);close();render()}
+  catch(e){btn.textContent='Could not delete'}
+}
+
+/* ---- pick for us ---- */
+let spinT=null;
+function pick(){
+  const list=filtered(),c=CATS[view.cat];
+  if(!list.length){open(`<div class="dhead"><h2>Nothing to pick from</h2><button class="x" data-act="close" aria-label="Close">${xIcon}</button></div><p>There are no ${esc(c.one)}s that match your filters. Clear a filter or add some first.</p>`);return}
+  const choice=list[Math.floor(Math.random()*list.length)];
+  const reduce=matchMedia('(prefers-reduced-motion:reduce)').matches;
+  const final=()=>open(`<div class="dhead"><span class="count">Tonight's ${esc(c.one)}</span><button class="x" data-act="close" aria-label="Close">${xIcon}</button></div>
+    <div class="reveal" style="display:grid;gap:16px">${coverHTML(choice)}<h2>${esc(choice.title)}</h2>${choice.sub?`<p class="sub" style="margin:0;color:var(--mute);font-weight:600">${esc(choice.sub)}</p>`:''}
+    <div class="acts" style="justify-content:center"><button class="btn pri" data-act="tonight" data-id="${esc(choice.id)}">Let's do it</button><button class="btn soft" data-act="pick">Spin again</button><button class="btn soft" data-act="open" data-id="${esc(choice.id)}">Details</button></div></div>`);
+  clearTimeout(spinT);
+  if(reduce||list.length<3){final();return}
+  let n=0;
+  const tick=()=>{const r=list[Math.floor(Math.random()*list.length)];
+    open(`<div class="dhead"><span class="count">Shuffling…</span><button class="x" data-act="close" aria-label="Close">${xIcon}</button></div><div class="reveal spin" style="display:grid;gap:16px">${coverHTML(r)}<h2>${esc(r.title)}</h2></div>`);
+    if(++n<10)spinT=setTimeout(tick,60+n*22);else spinT=setTimeout(final,200)};
+  tick();
+}
+
+/* ---- events ---- */
+$('tabs').addEventListener('click',e=>{const t=e.target.closest('[data-cat]');if(!t)return;view.cat=t.dataset.cat;view.f={};saveView();render()});
+$('filters').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
+  if(b.dataset.t==='clear'){view.f={};view.fav=false;view.fresh=false}
+  else if(b.dataset.t){view[b.dataset.t]=!view[b.dataset.t]}
+  else{const g=b.dataset.g,v=b.dataset.v,a=view.f[g]||[];view.f[g]=a.includes(v)?a.filter(x=>x!==v):[...a,v]}
+  saveView();renderFilters();renderGrid()});
+$('q').addEventListener('input',e=>{view.q=e.target.value;saveView();renderGrid()});
+$('grid').addEventListener('click',e=>{const a=e.target.closest('[data-act]');if(a){if(a.dataset.act==='add')showForm();if(a.dataset.act==='clear'){view.f={};view.fav=false;view.fresh=false;view.q='';saveView();render()}return}
+  const c=e.target.closest('.card');if(c)showDetail(c.dataset.id)});
+$('addBtn').addEventListener('click',()=>showForm());
+$('pickBtn').addEventListener('click',()=>pick());
+dlg.addEventListener('close',()=>{clearTimeout(spinT);delArm=null;if(draft?.preview)URL.revokeObjectURL(draft.preview);draft=null});
+body.addEventListener('click',e=>{
+  const fc=e.target.closest('[data-fcat]');if(fc){syncDraft();if(draft.cat!==fc.dataset.fcat){draft.cat=fc.dataset.fcat;draft.results=null;draft.picked=-1;draft.lerr=''}drawForm();return}
+  const fg=e.target.closest('[data-fg]');if(fg){const g=fg.dataset.fg,v=fg.dataset.v,a=draft.tags[g]||[];draft.tags[g]=a.includes(v)?a.filter(x=>x!==v):[...a,v];fg.setAttribute('aria-pressed',draft.tags[g].includes(v));return}
+  const pk=e.target.closest('[data-pick]');if(pk){pickResult(Number(pk.dataset.pick));return}
+  const a=e.target.closest('[data-act]');if(!a)return;const id=a.dataset.id;
+  switch(a.dataset.act){
+    case'close':close();break;
+    case'look':lookup();break;
+    case'saveMore':save(true);break;
+    case'edit':showForm(id);break;
+    case'open':clearTimeout(spinT);showDetail(id);break;
+    case'pick':pick();break;
+    case'fav':patch(id,{fav:!items.get(id)?.fav}).then(()=>showDetail(id));break;
+    case'tonight':patch(id,{played:today()}).then(()=>{close();status(`Enjoy ${items.get(id)?.title||'your night'}!`,4000)});break;
+    case'del':del(id,a);break;
+  }
+});
+body.addEventListener('keydown',e=>{if(e.target.id==='lq'&&e.key==='Enter'){e.preventDefault();lookup()}});
+const useFile=f=>{if(!f||!draft)return;syncDraft();if(draft.preview)URL.revokeObjectURL(draft.preview);draft.file=f;draft.remote=null;draft.preview=URL.createObjectURL(f);drawForm()};
+body.addEventListener('change',e=>{if(e.target.id==='file')useFile(e.target.files?.[0])});
+document.addEventListener('paste',e=>{if(!draft)return;const f=[...(e.clipboardData?.files||[])].find(f=>f.type.startsWith('image/'));if(f){e.preventDefault();useFile(f)}});
+body.addEventListener('submit',e=>{e.preventDefault();save(false)});
+
+/* ---- data ---- */
+async function load(first){
+  try{
+    const list=await api('/api/items');
+    const m=new Map();list.forEach(it=>m.set(it.id,it));items=m;loaded=true;status('');
+    if(!draft&&!(dlg.open))render();else{renderTabs();renderFilters();renderGrid()}
+  }catch(e){if(first){loaded=true;render()}status("Can't reach the server. Check that the tablet is on your home Wi-Fi and the NAS is on.")}
+}
+render();
+status('Loading your shelf…');
+api('/api/status').then(s=>{lookupOn=s.lookup||{};if(loaded)renderGrid()}).catch(()=>{});
+load(true);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)load()});
+setInterval(()=>{if(!document.hidden&&!draft)load()},30000);
+}
