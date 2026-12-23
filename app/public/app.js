@@ -266,7 +266,7 @@ let rev=null;
 function startReview(){
   const order=[view.cat,...Object.keys(CATS).filter(k=>k!==view.cat)];
   const list=[...items.values()].filter(i=>!i.img&&!i.archived).sort((a,b)=>order.indexOf(a.cat)-order.indexOf(b.cat)||a.title.localeCompare(b.title,undefined,{sensitivity:'base'}));
-  rev={ids:list.map(i=>i.id),i:0,set:0,q:'',cands:null,loading:false,err:''};
+  rev={ids:list.map(i=>i.id),i:0,set:0,deleted:0,q:'',cands:null,loading:false,err:'',delArm:false};
   reviewLoad();
 }
 const cleanQuery=t=>String(t||'').split('/')[0].replace(/\(.*?\)|\[.*?\]/g,' ').replace(/[*?]/g,' ').replace(/\btil\b/gi,'till').replace(/\s+/g,' ').trim();
@@ -275,7 +275,7 @@ async function reviewLoad(q){
   while(st.i<st.ids.length&&(!items.get(st.ids[st.i])||items.get(st.ids[st.i]).img))st.i++;
   const it=items.get(st.ids[st.i]);
   if(!it){drawReview();return}
-  st.q=q??cleanQuery(it.title);st.cands=null;st.loading=true;st.err='';drawReview();
+  st.q=q??cleanQuery(it.title);st.cands=null;st.loading=true;st.err='';st.delArm=false;drawReview();
   try{const r=await api('/api/items/'+encodeURIComponent(it.id)+'/candidates?q='+encodeURIComponent(st.q));if(rev!==st)return;st.cands=r}
   catch(e){if(rev!==st)return;st.err=e.message}
   st.loading=false;drawReview();
@@ -283,7 +283,7 @@ async function reviewLoad(q){
 function drawReview(){
   const st=rev;if(!st)return;
   const it=items.get(st.ids[st.i]);
-  if(!it){open(`<div class="dhead"><h2>${st.ids.length?'All done':'No missing covers'}</h2><button class="x" data-act="close" aria-label="Close">${xIcon}</button></div><p>${st.ids.length?`Added ${st.set} cover${st.set===1?'':'s'}.`:'Everything on your shelf has a cover.'}</p><div class="acts"><button class="btn pri" data-act="close">Done</button><button class="btn soft" data-act="tools">Back to tools</button></div>`);return}
+  if(!it){open(`<div class="dhead"><h2>${st.ids.length?'All done':'No missing covers'}</h2><button class="x" data-act="close" aria-label="Close">${xIcon}</button></div><p>${st.ids.length?`Added ${st.set} cover${st.set===1?'':'s'}${st.deleted?` and deleted ${st.deleted} item${st.deleted===1?'':'s'}`:''}.`:'Everything on your shelf has a cover.'}</p><div class="acts"><button class="btn pri" data-act="close">Done</button><button class="btn soft" data-act="tools">Back to tools</button></div>`);return}
   const c=CATS[it.cat];
   let body_='';
   if(st.loading)body_='<p class="played">Searching…</p>';
@@ -294,7 +294,14 @@ function drawReview(){
   <h2>${esc(it.title)}</h2>
   <div class="look"><div class="row"><input id="rq" type="search" enterkeyhint="search" value="${esc(st.q)}" autocomplete="off" aria-label="Search for a cover"><button type="button" class="btn pri" data-act="revSearch">Search</button></div><p class="hint">Tap the right cover to use it. Covers that won't load are hidden.</p></div>
   ${body_}
-  <div class="acts"><button class="btn soft" data-act="revSkip">Skip</button><button class="btn soft" data-act="revPhoto" data-id="${esc(it.id)}">Use my own photo</button><button class="btn soft" data-act="close">Stop for now</button></div>`);
+  <div class="acts"><button class="btn soft" data-act="revSkip">Skip</button><button class="btn soft" data-act="revPhoto" data-id="${esc(it.id)}">Use my own photo</button><button class="btn soft" data-act="close">Stop for now</button><button class="btn ${st.delArm?'warn':'danger'}" data-act="revDelete">${st.delArm?'Tap again to delete':'Delete from shelf'}</button></div>`);
+}
+async function reviewDelete(){
+  const st=rev,it=items.get(st.ids[st.i]);if(!it)return;
+  if(!st.delArm){st.delArm=true;drawReview();return}
+  st.delArm=false;
+  try{await api('/api/items/'+encodeURIComponent(it.id),{method:'DELETE'});items.delete(it.id);render();st.deleted++;st.i++;reviewLoad()}
+  catch(e){st.err=e.message;drawReview()}
 }
 async function reviewPick(i){
   const st=rev,it=items.get(st.ids[st.i]),r=st.cands?.[i];if(!it||!r)return;
@@ -389,7 +396,7 @@ body.addEventListener('click',e=>{
   const fc=e.target.closest('[data-fcat]');if(fc){syncDraft();if(draft.cat!==fc.dataset.fcat){draft.cat=fc.dataset.fcat;draft.results=null;draft.picked=-1;draft.lerr=''}drawForm();return}
   const fg=e.target.closest('[data-fg]');if(fg){const g=fg.dataset.fg,v=fg.dataset.v,a=draft.tags[g]||[];draft.tags[g]=a.includes(v)?a.filter(x=>x!==v):[...a,v];fg.setAttribute('aria-pressed',draft.tags[g].includes(v));return}
   const pk=e.target.closest('[data-pick]');if(pk){pickResult(Number(pk.dataset.pick));return}
-  const cd=e.target.closest('[data-cand]');if(cd&&rev){reviewPick(Number(cd.dataset.cand));return}
+  const cd=e.target.closest('[data-cand]');if(cd&&rev){rev.delArm=false;reviewPick(Number(cd.dataset.cand));return}
   const kp=e.target.closest('[data-keep]');if(kp&&dupState){dupState.pick=kp.dataset.keep;dupState.armed=false;drawDup();return}
   const a=e.target.closest('[data-act]');if(!a)return;const id=a.dataset.id;
   switch(a.dataset.act){
@@ -399,6 +406,7 @@ body.addEventListener('click',e=>{
     case'review':startReview();break;
     case'revSearch':reviewLoad($('rq')?.value||'');break;
     case'revSkip':rev.i++;reviewLoad();break;
+    case'revDelete':reviewDelete();break;
     case'revPhoto':rev=null;showForm(id);break;
     case'tools':dupState=null;rev=null;showTools();break;
     case'dupRemove':dupRemove();break;
