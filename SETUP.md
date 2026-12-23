@@ -74,6 +74,13 @@ Paste each key between its quotes in the compose file on the NAS, save, then red
 1. Register an application at **boardgamegeek.com/applications** as a personal, non-commercial app.
 2. Once it's approved, create a token and copy it into `BGG_TOKEN`.
 
+### Steam library sync
+
+1. Get a free key at **steamcommunity.com/dev/apikey**. It asks for a domain name; any name works for personal use, such as `night-in.local`. Copy the key into `STEAM_API_KEY`.
+2. Put your Steam ID in `STEAM_ID`. That's either the 17-digit number in your profile link (`steamcommunity.com/profiles/7656...`) or your custom profile name (`steamcommunity.com/id/yourname`).
+3. On Steam, go to **Profile → Edit Profile → Privacy Settings** and set **Game details** to **Public**. Steam only shares owned games for public profiles.
+4. In the app, open **Tools → Sync Steam library**.
+
 **Never commit a compose file with real keys to this repo.** The repo is public.
 
 ---

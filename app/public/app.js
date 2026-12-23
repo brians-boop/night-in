@@ -31,7 +31,7 @@ async function api(path,opts={}){
 }
 const putItem=(id,data)=>api('/api/items/'+encodeURIComponent(id),{method:'PUT',body:JSON.stringify(data)});
 
-let items=new Map(),loaded=false,lookupOn={};
+let items=new Map(),loaded=false,lookupOn={},steamOn=false;
 let view={cat:'games',f:{},fav:false,fresh:false,nocover:false,q:''};
 try{const d=JSON.parse(localStorage.getItem('nightin-view'));if(d&&CATS[d.cat])view={cat:d.cat,f:d.f||{},fav:!!d.fav,fresh:!!d.fresh,nocover:!!d.nocover,q:d.q||''}}catch(e){}
 const saveView=()=>{try{localStorage.setItem('nightin-view',JSON.stringify(view))}catch(e){}};
@@ -213,9 +213,11 @@ function showTools(msg=''){
   <label class="btn soft" style="width:max-content">Choose file<input type="file" id="importFile" accept=".json,application/json" style="display:none"></label></div>
   <div class="grp"><b>Find missing covers</b><p style="margin:0">${missing} item${missing===1?'':'s'} without a cover. The server looks each one up and downloads the best match. It runs in the background, and you can close this and keep using the app.</p>
   <div id="coverBox"></div></div>
+  <div class="grp"><b>Steam library</b><p style="margin:0">Adds every game you own on Steam with its Steam cover and co-op details. Games already on your shelf get their missing cover and tags filled in instead of a second copy. Run it again any time to pick up new purchases.</p>
+  <div id="steamBox"></div></div>
   <div class="grp"><b>Backup</b><p style="margin:0">Download your whole list (covers not included) as a file you can import again later.</p><a class="btn soft" style="width:max-content" href="/api/export" download>Download backup</a></div>
   ${msg?`<p class="note" style="margin:0">${esc(msg)}</p>`:''}`);
-  drawCovers();
+  drawCovers();drawSteam();
 }
 async function drawCovers(job){
   const box=$('coverBox');if(!box)return;
@@ -225,6 +227,20 @@ async function drawCovers(job){
   if(job.running){box.innerHTML=`<p style="margin:0;font-weight:700">Working… ${job.done} of ${job.total} checked, ${job.found} covers found</p>`;clearTimeout(coverPoll);coverPoll=setTimeout(()=>{load();drawCovers()},3000);return}
   const last=job.finished?`<p style="margin:0" class="played">Last run: ${job.found} found, ${job.missed} not matched${job.error?'. Stopped early: '+esc(job.error):''}.</p>`:'';
   box.innerHTML=last+(on?`<div class="acts"><button class="btn pri" data-act="covers">Find covers</button><button class="btn soft" data-act="coversAll">Also retry ones it couldn't match</button></div>`:'<p class="err" style="margin:0">Add a lookup key on the server first.</p>');
+}
+let steamPoll=null;
+async function drawSteam(job){
+  const box=$('steamBox');if(!box)return;
+  if(!steamOn){box.innerHTML='<p class="err" style="margin:0">Add STEAM_API_KEY and STEAM_ID to the compose file on the server to turn this on.</p>';return}
+  if(!job){try{job=await api('/api/steam')}catch(e){box.innerHTML=`<p class="err">${esc(e.message)}</p>`;return}}
+  if(!$('steamBox'))return;
+  if(job.running){box.innerHTML=`<p style="margin:0;font-weight:700">Syncing… ${job.done} of ${job.total||'?'} games checked: ${job.added} added, ${job.matched} already on your shelf</p><p class="played" style="margin:0">Steam limits how fast this can go, so a big library takes a while. You can close this.</p>`;clearTimeout(steamPoll);steamPoll=setTimeout(()=>{load();drawSteam()},4000);return}
+  const last=job.finished?(job.error?`<p class="err" style="margin:0">${esc(job.error)}</p>`:`<p class="played" style="margin:0">Last sync: ${job.added} added, ${job.matched} matched to games already here${job.skipped?`, ${job.skipped} non-games skipped`:''}.</p>`):'';
+  box.innerHTML=last+'<div class="acts"><button class="btn pri" data-act="steam">Sync Steam library</button></div>';
+}
+async function startSteam(){
+  try{const job=await api('/api/steam',{method:'POST',body:'{}'});drawSteam(job)}
+  catch(e){showTools(e.message)}
 }
 async function startCovers(retryMissed){
   try{const job=await api('/api/covers',{method:'POST',body:JSON.stringify({retryMissed})});drawCovers({...job,running:true})}
@@ -271,7 +287,7 @@ $('grid').addEventListener('click',e=>{const a=e.target.closest('[data-act]');if
 $('addBtn').addEventListener('click',()=>showForm());
 $('pickBtn').addEventListener('click',()=>pick());
 $('toolsBtn').addEventListener('click',()=>showTools());
-dlg.addEventListener('close',()=>{clearTimeout(spinT);clearTimeout(coverPoll);delArm=null;if(draft?.preview)URL.revokeObjectURL(draft.preview);draft=null});
+dlg.addEventListener('close',()=>{clearTimeout(spinT);clearTimeout(coverPoll);clearTimeout(steamPoll);delArm=null;if(draft?.preview)URL.revokeObjectURL(draft.preview);draft=null});
 body.addEventListener('click',e=>{
   const fc=e.target.closest('[data-fcat]');if(fc){syncDraft();if(draft.cat!==fc.dataset.fcat){draft.cat=fc.dataset.fcat;draft.results=null;draft.picked=-1;draft.lerr=''}drawForm();return}
   const fg=e.target.closest('[data-fg]');if(fg){const g=fg.dataset.fg,v=fg.dataset.v,a=draft.tags[g]||[];draft.tags[g]=a.includes(v)?a.filter(x=>x!==v):[...a,v];fg.setAttribute('aria-pressed',draft.tags[g].includes(v));return}
@@ -280,6 +296,7 @@ body.addEventListener('click',e=>{
   switch(a.dataset.act){
     case'close':close();break;
     case'covers':startCovers(false);break;
+    case'steam':startSteam();break;
     case'coversAll':startCovers(true);break;
     case'look':lookup();break;
     case'saveMore':save(true);break;
@@ -307,7 +324,7 @@ async function load(first){
 }
 render();
 status('Loading your shelf…');
-api('/api/status').then(s=>{lookupOn=s.lookup||{};if(loaded)renderGrid()}).catch(()=>{});
+api('/api/status').then(s=>{lookupOn=s.lookup||{};steamOn=!!s.steam;if(loaded)renderGrid()}).catch(()=>{});
 load(true);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)load()});
 setInterval(()=>{if(!document.hidden&&!draft)load()},30000);

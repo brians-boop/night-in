@@ -18,9 +18,11 @@ const KEYS = {
   igdbSecret: env('IGDB_CLIENT_SECRET'),
   discogs: env('DISCOGS_TOKEN'),
   bgg: env('BGG_TOKEN'),
+  steamKey: env('STEAM_API_KEY'),
+  steamId: env('STEAM_ID'),
 };
 const UA = 'OurNightIn/1.0 (home media shelf)';
-const IMAGE_HOSTS = ['images.igdb.com', 'i.discogs.com', 'cf.geekdo-images.com'];
+const IMAGE_HOSTS = ['images.igdb.com', 'i.discogs.com', 'cf.geekdo-images.com', 'shared.steamstatic.com', 'cdn.cloudflare.steamstatic.com', 'cdn.akamai.steamstatic.com', 'steamcdn-a.akamaihd.net'];
 
 fs.mkdirSync(IMG, { recursive: true });
 
@@ -88,6 +90,7 @@ function clean(body, prev) {
     played: /^\d{4}-\d{2}-\d{2}$/.test(body.played || '') ? body.played : null,
     coverAuto: !!body.coverAuto && validImg(body.img || ''),
     coverMissed: !!body.coverMissed && !validImg(body.img || ''),
+    steamAppId: Number.isInteger(body.steamAppId) && body.steamAppId > 0 ? body.steamAppId : (prev?.steamAppId || null),
     created: prev?.created || Date.now(),
     updated: Date.now(),
   };
@@ -275,12 +278,12 @@ const normTitle = s => String(s || '').toLowerCase().replace(/&/g, 'and').replac
 async function importItems(list) {
   if (!Array.isArray(list)) throw httpErr(400, 'That file has no list of items in it.');
   if (list.length > 5000) throw httpErr(413, 'That list is too long to import at once.');
-  const have = new Set(Object.values(items).map(i => i.cat + ':' + normTitle(i.title)));
+  const have = new Set(Object.values(items).map(i => i.cat + ':' + looseTitle(i.title)));
   let added = 0, skipped = 0;
   for (const raw of list) {
     if (!raw || typeof raw !== 'object') { skipped++; continue; }
     const it = clean({ ...raw, img: null, fav: false, played: null });
-    const key = it.cat + ':' + normTitle(it.title);
+    const key = it.cat + ':' + looseTitle(it.title);
     if (!it.title || have.has(key)) { skipped++; continue; }
     have.add(key);
     items[newId()] = it;
@@ -335,6 +338,127 @@ async function fillCovers(retryMissed) {
   coverJob.finished = Date.now();
 }
 
+// ---------- Steam library sync ----------
+// Loose title key so "The Witcher 3: Wild Hunt - GOTY Edition" matches "Witcher 3: wild hunt".
+function looseTitle(t) {
+  let s = String(t || '').toLowerCase().replace(/[™®©]/g, '').replace(/&/g, ' and ');
+  s = s.replace(/\b(game of the year|goty|definitive|enhanced|complete|deluxe|ultimate|anniversary|remastered|special|gold|digital deluxe|standard|director'?s cut)( edition)?\b/g, ' ');
+  s = s.replace(/\bedition\b/g, ' ').replace(/^the\s+/, '').replace(/\s+the\s+/g, ' ');
+  s = s.replace(/\biv\b/g, '4').replace(/\biii\b/g, '3').replace(/\bii\b/g, '2');
+  return s.replace(/[^a-z0-9]/g, '');
+}
+const STEAM_TAGS = [
+  [/^single-player$/i, { mode: ['Solo'] }],
+  [/^online co-op$/i, { mode: ['Co-op'], where: ['Online'] }],
+  [/^lan co-op$/i, { mode: ['Co-op'] }],
+  [/^shared\/split screen co-op$/i, { mode: ['Co-op'], where: ['Couch'] }],
+  [/^co-op$/i, { mode: ['Co-op'] }],
+  [/^online pvp$/i, { mode: ['Versus'], where: ['Online'] }],
+  [/^shared\/split screen pvp$/i, { mode: ['Versus'], where: ['Couch'] }],
+  [/^(pvp|lan pvp)$/i, { mode: ['Versus'] }],
+  [/^shared\/split screen$/i, { where: ['Couch'] }],
+  [/^remote play together$/i, { where: ['Online'] }],
+];
+const ORDER = { mode: ['Co-op', 'Versus', 'Take turns', 'Party', 'Solo'], where: ['Couch', 'Online'], platform: ['Switch', 'PlayStation', 'PC'] };
+function mergeTags(a, b) {
+  const out = JSON.parse(JSON.stringify(a || {}));
+  for (const [k, vals] of Object.entries(b || {})) {
+    const set = new Set([...(out[k] || []), ...vals]);
+    out[k] = ORDER[k] ? ORDER[k].filter(v => set.has(v)) : [...set];
+  }
+  return out;
+}
+async function steamJson(url) {
+  for (let i = 0; i < 4; i++) {
+    const r = await fetch(url, { headers: { 'User-Agent': UA } });
+    if (r.status === 429) { await new Promise(res => setTimeout(res, 30000 * (i + 1))); continue; }
+    if (r.status === 401 || r.status === 403) throw httpErr(502, 'Steam rejected the API key. Check STEAM_API_KEY.');
+    if (!r.ok) throw httpErr(502, 'Steam request failed (' + r.status + ').');
+    return r.json();
+  }
+  throw httpErr(503, 'Steam is rate-limiting requests. Try again in a few minutes.');
+}
+async function steamId64() {
+  const id = KEYS.steamId.replace(/^https?:\/\/steamcommunity\.com\/(id|profiles)\//, '').replace(/\/+$/, '');
+  if (/^\d{17}$/.test(id)) return id;
+  const j = await steamJson('https://api.steampowered.com/ISteamUser/ResolveVanityURL/v1/?' + new URLSearchParams({ key: KEYS.steamKey, vanityurl: id }));
+  if (j?.response?.success !== 1) throw httpErr(400, "Couldn't find that Steam ID. Use the 17-digit number or your profile's custom name.");
+  return j.response.steamid;
+}
+async function steamCover(appid) {
+  for (const u of [
+    `https://shared.steamstatic.com/store_item_assets/steam/apps/${appid}/library_600x900_2x.jpg`,
+    `https://shared.steamstatic.com/store_item_assets/steam/apps/${appid}/library_600x900.jpg`,
+    `https://cdn.cloudflare.steamstatic.com/steam/apps/${appid}/library_600x900.jpg`,
+  ]) {
+    try { return await fetchImage(u); } catch {}
+  }
+  return null;
+}
+const steamJob = { running: false, total: 0, done: 0, added: 0, matched: 0, skipped: 0, error: '', finished: 0 };
+async function syncSteam() {
+  if (steamJob.running) return;
+  Object.assign(steamJob, { running: true, total: 0, done: 0, added: 0, matched: 0, skipped: 0, error: '', finished: 0 });
+  try {
+    const sid = await steamId64();
+    const j = await steamJson('https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/?' + new URLSearchParams({ key: KEYS.steamKey, steamid: sid, include_appinfo: '1', include_played_free_games: '1', skip_unvetted_apps: '0' }));
+    const owned = j?.response?.games;
+    if (!owned) throw httpErr(409, "Steam didn't return any games. On Steam, set Privacy Settings > Game details to Public, then try again.");
+    steamJob.total = owned.length;
+    const byApp = new Map(), byTitle = new Map();
+    for (const [id, it] of Object.entries(items)) {
+      if (it.cat !== 'games') continue;
+      if (it.steamAppId) byApp.set(it.steamAppId, id);
+      byTitle.set(looseTitle(it.title), id);
+    }
+    let since = 0;
+    for (const g of owned) {
+      const appid = Number(g.appid);
+      try {
+        let id = byApp.get(appid) || byTitle.get(looseTitle(g.name));
+        const known = id && items[id]?.steamAppId === appid;
+        // Already synced before and has a cover: nothing new to learn.
+        if (known && items[id].img && !items[id].coverAuto) { steamJob.matched++; continue; }
+        let d = null;
+        try {
+          const r = await steamJson('https://store.steampowered.com/api/appdetails?appids=' + appid + '&l=english');
+          d = r?.[appid]?.success ? r[appid].data : null;
+        } catch (e) { if (e.status === 503) throw e; }
+        await new Promise(r => setTimeout(r, process.env.FAST ? 1 : 1600)); // Steam store allows about 200 lookups per 5 minutes
+        if (d && d.type && d.type !== 'game') { steamJob.skipped++; continue; }
+        let tags = { platform: ['PC'] };
+        for (const c of d?.categories || []) for (const [re, t] of STEAM_TAGS) if (re.test(c.description)) tags = mergeTags(tags, t);
+        const year = Number((d?.release_date?.date || '').match(/\d{4}/)?.[0]) || null;
+        const genres = (d?.genres || []).map(x => x.description).filter(Boolean);
+        if (id && items[id]) {
+          const cur = items[id];
+          const next = { ...cur, steamAppId: appid, tags: mergeTags(cur.tags, tags), year: cur.year || year, sub: cur.sub || (d?.developers || [])[0] || '', updated: Date.now() };
+          if (!cur.img || cur.coverAuto) {
+            const img = await steamCover(appid);
+            if (img) { if (cur.img) await removeImage(cur.img); Object.assign(next, { img, coverAuto: false, coverMissed: false }); }
+          }
+          items[id] = next;
+          steamJob.matched++;
+        } else {
+          const img = await steamCover(appid);
+          const it = clean({ cat: 'games', title: d?.name || g.name, sub: (d?.developers || [])[0] || '', year, tags, notes: genres.length ? 'Genre: ' + genres.join('; ') : '', img, steamAppId: appid });
+          it.img = img; it.steamAppId = appid;
+          const nid = newId();
+          items[nid] = it;
+          byApp.set(appid, nid); byTitle.set(looseTitle(it.title), nid);
+          steamJob.added++;
+        }
+        if (++since >= 10) { since = 0; await persist(); }
+      } finally { steamJob.done++; }
+    }
+  } catch (e) {
+    steamJob.error = e.message || 'Steam sync failed.';
+  }
+  await persist();
+  steamJob.running = false;
+  steamJob.finished = Date.now();
+}
+
 const SOURCES = {
   games: { ready: () => KEYS.igdbId && KEYS.igdbSecret, run: lookupGames },
   vinyl: { ready: () => KEYS.discogs, run: lookupVinyl },
@@ -371,7 +495,7 @@ const server = http.createServer(async (req, res) => {
   const p = decodeURIComponent(url.pathname);
   try {
     if (p === '/api/items' && req.method === 'GET') return send(res, 200, Object.entries(items).map(([id, it]) => ({ id, ...it })));
-    if (p === '/api/status') return send(res, 200, { lookup: Object.fromEntries(Object.entries(SOURCES).map(([k, s]) => [k, !!s.ready()])) });
+    if (p === '/api/status') return send(res, 200, { lookup: Object.fromEntries(Object.entries(SOURCES).map(([k, s]) => [k, !!s.ready()])), steam: !!(KEYS.steamKey && KEYS.steamId) });
 
     let m = p.match(/^\/api\/items\/([^/]+)$/);
     if (m) {
@@ -424,6 +548,12 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, coverJob);
     }
     if (p === '/api/covers' && req.method === 'GET') return send(res, 200, coverJob);
+    if (p === '/api/steam' && req.method === 'POST') {
+      if (!(KEYS.steamKey && KEYS.steamId)) throw httpErr(409, 'Add STEAM_API_KEY and STEAM_ID to the compose file first.');
+      if (!steamJob.running) syncSteam();
+      return send(res, 200, { ...steamJob, running: true });
+    }
+    if (p === '/api/steam' && req.method === 'GET') return send(res, 200, steamJob);
     if (p === '/api/export' && req.method === 'GET') {
       res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Disposition': 'attachment; filename="night-in-backup.json"', 'Cache-Control': 'no-store' });
       return res.end(JSON.stringify({ format: 'night-in-import', version: 1, items: Object.values(items) }, null, 1));
@@ -454,6 +584,7 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, () => {
   console.log(`Our night in is running on port ${PORT}. Data folder: ${DATA}`);
   for (const [k, s] of Object.entries(SOURCES)) console.log(`  ${k} lookup: ${s.ready() ? 'on' : 'off (no key)'}`);
+  console.log(`  steam sync: ${KEYS.steamKey && KEYS.steamId ? 'on' : 'off (no key)'}`);
   sweepImages();
   setInterval(sweepImages, 6 * 3600 * 1000).unref();
 });

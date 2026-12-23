@@ -35,4 +35,7 @@ services:
       IGDB_CLIENT_SECRET: ""
       DISCOGS_TOKEN: ""
       BGG_TOKEN: ""
+      # Steam library sync: your Steam Web API key, and your 17-digit Steam ID or profile name.
+      STEAM_API_KEY: ""
+      STEAM_ID: ""
     restart: unless-stopped
