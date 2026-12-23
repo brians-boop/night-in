@@ -1,6 +1,6 @@
 {
 const CATS={
-  games:{label:'Video games',one:'video game',sub:'Series or studio',shape:'3/4',c:'var(--games)',src:'IGDB',groups:[
+  games:{label:'Video games',one:'video game',sub:'',shape:'3/4',c:'var(--games)',src:'IGDB',groups:[
     ['mode','Play style',['Co-op','Versus','Take turns','Party','Solo']],
     ['where','Where',['Couch','Online']],
     ['platform','Platform',['Switch','PlayStation','PC']],
@@ -36,6 +36,8 @@ let view={cat:'games',f:{},fav:false,fresh:false,nocover:false,archived:false,q:
 try{const d=JSON.parse(localStorage.getItem('nightin-view'));if(d&&CATS[d.cat])view={cat:d.cat,f:d.f||{},fav:!!d.fav,fresh:!!d.fresh,nocover:!!d.nocover,archived:!!d.archived,q:d.q||''}}catch(e){}
 const saveView=()=>{try{localStorage.setItem('nightin-view',JSON.stringify(view))}catch(e){}};
 
+// Video games don't show a studio; vinyl shows the artist, board games the publisher.
+const subOf=it=>CATS[it.cat]?.sub?(it.sub||''):'';
 const imgUrl=it=>it.img?'/img/'+encodeURIComponent(it.img):'';
 const coverHTML=(it,extra='')=>{const c=CATS[it.cat];const u=imgUrl(it);
   return `<div class="cover" style="aspect-ratio:${c.shape};--acc:${c.c}">${u?`<img src="${esc(u)}" alt="" loading="lazy">`:`<div class="ph">${esc(it.title)}</div>`}${extra}</div>`};
@@ -52,7 +54,7 @@ function filtered(){
     for(const[k,vals]of Object.entries(view.f)){if(!vals.length)continue;
       const have=k==='_custom'?(it.custom||[]):(it.tags?.[k]||[]);
       if(!vals.some(v=>have.includes(v)))return false}
-    if(q&&![it.title,it.sub,it.notes,it.year,...tagList(it)].join(' ').toLowerCase().includes(q))return false;
+    if(q&&![it.title,subOf(it),it.notes,it.year,...tagList(it)].join(' ').toLowerCase().includes(q))return false;
     return true
   }).sort((a,b)=>(a.title||'').localeCompare(b.title||'',undefined,{sensitivity:'base'}))
 }
@@ -80,7 +82,7 @@ function renderGrid(){
   if(!total&&view.archived){g.innerHTML=`<div class="empty"><h2>Nothing archived</h2><p>Open a ${c.one} and tap Archive to tuck it away here once you're done with it.</p><button class="btn pri" data-act="clear">Back to your shelf</button></div>`;return}
   if(!total){g.innerHTML=`<div class="empty"><h2>No ${c.one}s yet</h2><p>${lookupOn[view.cat]?`Add one and look it up by name to pull in the cover.`:`Add your first one with a photo of the cover.`}</p><button class="btn pri" data-act="add">Add a ${c.one}</button></div>`;return}
   if(!list.length){g.innerHTML=`<div class="empty"><h2>Nothing matches</h2><p>Try turning off a filter or two.</p><button class="btn pri" data-act="clear">Clear filters</button></div>`;return}
-  g.innerHTML=list.map(it=>`<button class="card" data-id="${esc(it.id)}">${coverHTML(it,(it.fav?`<span class="fav">${heart}</span>`:'')+(it.archived?'<span class="new">Archived</span>':!it.played?'<span class="new">New to us</span>':''))}<h3>${esc(it.title)}</h3>${it.sub?`<p>${esc(it.sub)}</p>`:''}</button>`).join('');
+  g.innerHTML=list.map(it=>`<button class="card" data-id="${esc(it.id)}">${coverHTML(it,(it.fav?`<span class="fav">${heart}</span>`:'')+(it.archived?'<span class="new">Archived</span>':!it.played?'<span class="new">New to us</span>':''))}<h3>${esc(it.title)}</h3>${(subOf(it)||(it.cat==='games'&&it.year))?`<p>${esc(subOf(it)||it.year)}</p>`:''}</button>`).join('');
 }
 function render(){document.body.dataset.cat=view.cat;if($('q').value!==view.q)$('q').value=view.q;renderTabs();renderFilters();renderGrid()}
 
@@ -96,7 +98,7 @@ dlg.addEventListener('click',e=>{if(e.target===dlg)close()});
 function showDetail(id){
   const it=items.get(id);if(!it)return;const c=CATS[it.cat];
   open(`<div class="dhead"><span class="count">${esc(c.label)}</span><button class="x" data-act="close" aria-label="Close">${xIcon}</button></div>
-  <div class="detail">${coverHTML(it)}<div class="meta"><h2>${esc(it.title)}</h2>${it.sub||it.year?`<p class="sub">${esc([it.sub,it.year].filter(Boolean).join(' · '))}</p>`:''}
+  <div class="detail">${coverHTML(it)}<div class="meta"><h2>${esc(it.title)}</h2>${subOf(it)||it.year?`<p class="sub">${esc([subOf(it),it.year].filter(Boolean).join(' · '))}</p>`:''}
   <div class="tags">${tagList(it).map(t=>`<span class="tag">${esc(t)}</span>`).join('')}</div>
   ${it.notes?`<p class="notes">${esc(it.notes)}</p>`:''}
   ${it.archived?'<p class="played"><b>Archived.</b> It only shows under Show → Archived, and Pick for us skips it.</p>':''}
@@ -121,7 +123,7 @@ function lookupHTML(d,c){
   if(d.looking)res='<p class="hint">Searching…</p>';
   else if(d.lerr)res=`<p class="err">${esc(d.lerr)}</p>`;
   else if(d.results&&!d.results.length)res='<p class="hint">No matches. Try fewer words, or fill it in by hand below.</p>';
-  else if(d.results)res=`<div class="res">${d.results.map((r,i)=>`<button type="button" data-pick="${i}" aria-pressed="${d.picked===i}">${r.thumb?`<img src="${esc(r.thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer">`:'<span class="noimg"></span>'}<b>${esc(r.title)}</b><small>${esc([r.sub,r.detail].filter(Boolean).join(' · '))}</small></button>`).join('')}</div><p class="hint">Tap the right one to fill in the cover and details.</p>`;
+  else if(d.results)res=`<div class="res">${d.results.map((r,i)=>`<button type="button" data-pick="${i}" aria-pressed="${d.picked===i}">${r.thumb?`<img src="${esc(r.thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer">`:'<span class="noimg"></span>'}<b>${esc(r.title)}</b><small>${esc([c.sub?r.sub:r.year,r.detail].filter(Boolean).join(' · '))}</small></button>`).join('')}</div><p class="hint">Tap the right one to fill in the cover and details.</p>`;
   return`<div class="look"><div class="row"><input id="lq" type="search" enterkeyhint="search" placeholder="Look up a ${esc(c.one)} on ${esc(c.src)}" value="${esc(d.lq)}" autocomplete="off"><button type="button" class="btn pri" data-act="look">Search</button></div>${res}</div>`;
 }
 function drawForm(err=''){
@@ -135,7 +137,7 @@ function drawForm(err=''){
     <label class="photo"><span class="field"><span>Cover</span></span><div class="cover" style="aspect-ratio:${c.shape}">${prev?`<img src="${esc(prev)}" alt="" referrerpolicy="no-referrer">`:'<div class="ph">Tap to take a photo or choose one</div>'}</div><input type="file" id="file" accept="image/*"><p class="src">${d.remote?'Cover from '+esc(c.src)+'. Tap to use your own photo instead.':'You can also paste a copied image.'}</p></label>
     <div style="display:grid;gap:14px">
       <label class="field"><span>Title</span><input id="f-title" required value="${esc(d.title)}" autocomplete="off"></label>
-      <label class="field"><span>${esc(c.sub)} (optional)</span><input id="f-sub" value="${esc(d.sub)}" autocomplete="off"></label>
+      ${c.sub?`<label class="field"><span>${esc(c.sub)} (optional)</span><input id="f-sub" value="${esc(d.sub)}" autocomplete="off"></label>`:''}
       <label class="field"><span>Year (optional)</span><input id="f-year" inputmode="numeric" value="${esc(d.year||'')}" autocomplete="off"></label>
     </div>
   </div>
@@ -146,7 +148,7 @@ function drawForm(err=''){
   <div class="acts"><button class="btn pri" type="submit" id="saveBtn">Save</button>${d.id?'':'<button class="btn soft" type="button" data-act="saveMore">Save &amp; add another</button>'}<button class="btn soft" type="button" data-act="close">Cancel</button></div>
   </form>`);
 }
-const syncDraft=()=>{if(!draft||!$('f-title'))return;draft.title=$('f-title').value;draft.sub=$('f-sub').value;draft.custom=$('f-custom').value;draft.notes=$('f-notes').value;
+const syncDraft=()=>{if(!draft||!$('f-title'))return;draft.title=$('f-title').value;draft.sub=$('f-sub')?$('f-sub').value:'';draft.custom=$('f-custom').value;draft.notes=$('f-notes').value;
   const y=parseInt($('f-year').value,10);draft.year=y>1800&&y<2200?y:null;if($('lq'))draft.lq=$('lq').value};
 
 async function lookup(){
@@ -158,7 +160,7 @@ async function lookup(){
 }
 function pickResult(i){
   syncDraft();const d=draft,r=d.results?.[i];if(!r)return;
-  d.picked=i;d.title=r.title;d.sub=r.sub||d.sub;d.year=r.year||d.year;
+  d.picked=i;d.title=r.title;d.sub=CATS[d.cat].sub?(r.sub||d.sub):'';d.year=r.year||d.year;
   for(const[k,v]of Object.entries(r.tags||{})){const a=d.tags[k]||[];d.tags[k]=[...new Set([...a,...v])]}
   if(r.cover&&!d.file){d.remote=r.cover}
   drawForm();
@@ -186,7 +188,7 @@ async function save(more){
     const c=CATS[d.cat],tags={};
     c.groups.forEach(([k,,opts])=>{const v=(d.tags[k]||[]).filter(x=>opts.includes(x));if(v.length)tags[k]=v});
     const prev=d.id?items.get(d.id):null;
-    const data={cat:d.cat,title:d.title.trim(),sub:d.sub.trim(),year:d.year,notes:d.notes.trim(),tags,custom:d.custom.split(',').map(s=>s.trim()).filter(Boolean),img:img||null,fav:!!prev?.fav,played:prev?.played||null};
+    const data={cat:d.cat,title:d.title.trim(),sub:CATS[d.cat].sub?d.sub.trim():'',year:d.year,notes:d.notes.trim(),tags,custom:d.custom.split(',').map(s=>s.trim()).filter(Boolean),img:img||null,fav:!!prev?.fav,played:prev?.played||null};
     const saved=d.id?await putItem(d.id,data):await api('/api/items',{method:'POST',body:JSON.stringify(data)});
     items.set(saved.id,saved);view.cat=d.cat;saveView();render();
     if(more){showForm();status(`Added ${saved.title}.`,3000)}
@@ -307,7 +309,7 @@ async function reviewPick(i){
   const st=rev,it=items.get(st.ids[st.i]),r=st.cands?.[i];if(!it||!r)return;
   st.loading=true;st.cands=null;drawReview();
   try{
-    const saved=await api('/api/items/'+encodeURIComponent(it.id)+'/cover',{method:'POST',body:JSON.stringify({url:r.cover,steamAppId:r.steamAppId,year:r.year||null,sub:r.sub||''})});
+    const saved=await api('/api/items/'+encodeURIComponent(it.id)+'/cover',{method:'POST',body:JSON.stringify({url:r.cover,steamAppId:r.steamAppId,year:r.year||null,sub:CATS[it.cat].sub?(r.sub||''):''})});
     items.set(saved.id,saved);renderGrid();st.set++;st.i++;reviewLoad();
   }catch(e){st.loading=false;st.err=e.message+' Try another cover.';drawReview()}
 }
@@ -337,7 +339,7 @@ function drawDup(){
   const n=g.length-1,c=CATS[g[0].cat];
   open(`<div class="dhead"><span class="count">Possible duplicate ${st.i+1} of ${st.groups.length} · ${esc(c.label)}</span><button class="x" data-act="close" aria-label="Close">${xIcon}</button></div>
   <h2>Which one do you want to keep?</h2>
-  <div class="dups" role="radiogroup" aria-label="Item to keep">${g.map(it=>{const meta=[it.sub,it.year,it.steamAppId?'From Steam':'',it.fav?'Favorite':'',it.played?'Played '+fmtDate(it.played):''].filter(Boolean).join(' · ');
+  <div class="dups" role="radiogroup" aria-label="Item to keep">${g.map(it=>{const meta=[subOf(it),it.year,it.steamAppId?'From Steam':'',it.fav?'Favorite':'',it.played?'Played '+fmtDate(it.played):''].filter(Boolean).join(' · ');
     return `<button type="button" class="dup" role="radio" data-keep="${esc(it.id)}" aria-checked="${st.pick===it.id}">${coverHTML(it)}<span><b>${esc(it.title)}</b>${meta?`<small>${esc(meta)}</small>`:''}<small>${esc(tagList(it).join(', ')||'No tags')}</small>${it.notes?`<small>${esc(it.notes)}</small>`:''}<span class="keep">${st.pick===it.id?'Keep this one':'Remove'}</span></span></button>`}).join('')}</div>
   <label class="check"><input type="checkbox" id="dupMerge" ${st.merge?'checked':''}> Copy the tags, notes and favorite from the removed ${n===1?'one':'ones'} onto the one I keep</label>
   ${st.err?`<p class="err">${esc(st.err)}</p>`:''}
@@ -367,7 +369,7 @@ function pick(){
   const choice=list[Math.floor(Math.random()*list.length)];
   const reduce=matchMedia('(prefers-reduced-motion:reduce)').matches;
   const final=()=>open(`<div class="dhead"><span class="count">Tonight's ${esc(c.one)}</span><button class="x" data-act="close" aria-label="Close">${xIcon}</button></div>
-    <div class="reveal" style="display:grid;gap:16px">${coverHTML(choice)}<h2>${esc(choice.title)}</h2>${choice.sub?`<p class="sub" style="margin:0;color:var(--mute);font-weight:600">${esc(choice.sub)}</p>`:''}
+    <div class="reveal" style="display:grid;gap:16px">${coverHTML(choice)}<h2>${esc(choice.title)}</h2>${subOf(choice)||choice.year?`<p class="sub" style="margin:0;color:var(--mute);font-weight:600">${esc([subOf(choice),choice.year].filter(Boolean).join(' · '))}</p>`:''}
     <div class="acts" style="justify-content:center"><button class="btn pri" data-act="tonight" data-id="${esc(choice.id)}">Let's do it</button><button class="btn soft" data-act="pick">Spin again</button><button class="btn soft" data-act="open" data-id="${esc(choice.id)}">Details</button></div></div>`);
   clearTimeout(spinT);
   if(reduce||list.length<3){final();return}

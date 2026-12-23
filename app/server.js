@@ -81,7 +81,7 @@ function clean(body, prev) {
   return {
     cat: CATS.includes(body.cat) ? body.cat : 'games',
     title: str(body.title, 200),
-    sub: str(body.sub, 200),
+    sub: body.cat === 'games' ? '' : str(body.sub, 200),
     notes: str(body.notes, 4000),
     year: Number.isInteger(body.year) && body.year > 1800 && body.year < 2200 ? body.year : null,
     tags,
@@ -430,7 +430,7 @@ async function fillCovers(retryMissed) {
       if (!cur || cur.img) { if (found) await removeImage(found.img); continue; }
       if (found) {
         const { hit, img } = found;
-        items[id] = { ...cur, img, coverAuto: true, coverMissed: false, year: cur.year || hit.year || null, sub: cur.sub || hit.sub || '', steamAppId: cur.steamAppId || hit.steamAppId || null, updated: Date.now() };
+        items[id] = { ...cur, img, coverAuto: true, coverMissed: false, year: cur.year || hit.year || null, sub: cur.cat === 'games' ? '' : (cur.sub || hit.sub || ''), steamAppId: cur.steamAppId || hit.steamAppId || null, updated: Date.now() };
         coverJob.found++;
       } else {
         items[id] = { ...cur, coverMissed: true };
@@ -546,7 +546,7 @@ async function syncSteam() {
         const genres = (d?.genres || []).map(x => x.description).filter(Boolean);
         if (id && items[id]) {
           const cur = items[id];
-          const next = { ...cur, steamAppId: appid, tags: mergeTags(cur.tags, tags), year: cur.year || year, sub: cur.sub || (d?.developers || [])[0] || '', updated: Date.now() };
+          const next = { ...cur, steamAppId: appid, tags: mergeTags(cur.tags, tags), year: cur.year || year, sub: '', updated: Date.now() };
           if (!cur.img || cur.coverAuto) {
             const img = await steamCover(appid);
             if (img) { if (cur.img) await removeImage(cur.img); Object.assign(next, { img, coverAuto: false, coverMissed: false }); }
@@ -555,7 +555,7 @@ async function syncSteam() {
           steamJob.matched++;
         } else {
           const img = await steamCover(appid);
-          const it = clean({ cat: 'games', title: d?.name || g.name, sub: (d?.developers || [])[0] || '', year, tags, notes: genres.length ? 'Genre: ' + genres.join('; ') : '', img, steamAppId: appid });
+          const it = clean({ cat: 'games', title: d?.name || g.name, sub: '', year, tags, notes: genres.length ? 'Genre: ' + genres.join('; ') : '', img, steamAppId: appid });
           it.img = img; it.steamAppId = appid;
           const nid = newId();
           items[nid] = it;
@@ -724,7 +724,7 @@ const server = http.createServer(async (req, res) => {
       const fresh = items[id];
       if (!fresh) { await removeImage(img); throw httpErr(404, 'That item is gone.'); }
       const old = fresh.img;
-      items[id] = { ...fresh, img, coverAuto: false, coverMissed: false, steamAppId: fresh.steamAppId || (Number.isInteger(steamAppId) ? steamAppId : null), year: fresh.year || (Number.isInteger(year) ? year : null), sub: fresh.sub || (typeof sub === 'string' ? sub.slice(0, 200) : ''), updated: Date.now() };
+      items[id] = { ...fresh, img, coverAuto: false, coverMissed: false, steamAppId: fresh.steamAppId || (Number.isInteger(steamAppId) ? steamAppId : null), year: fresh.year || (Number.isInteger(year) ? year : null), sub: fresh.cat === 'games' ? '' : (fresh.sub || (typeof sub === 'string' ? sub.slice(0, 200) : '')), updated: Date.now() };
       await persist();
       if (old && old !== img) await removeImage(old);
       return send(res, 200, { id, ...items[id] });
@@ -774,6 +774,13 @@ const server = http.createServer(async (req, res) => {
     if (!res.headersSent) send(res, e.status || 500, { error: e.status ? e.message : 'Something went wrong on the server.' });
   }
 });
+
+// Video games don't keep a studio name; clear any saved before this change.
+{
+  let changed = 0;
+  for (const it of Object.values(items)) if (it.cat === 'games' && it.sub) { it.sub = ''; changed++; }
+  if (changed) { persist(); console.log(`Cleared the studio name from ${changed} games.`); }
+}
 
 server.listen(PORT, () => {
   console.log(`Our night in is running on port ${PORT}. Data folder: ${DATA}`);
