@@ -88,6 +88,19 @@ The cover finder also checks the Steam store, with no key needed. For even more 
 1. Sign in at **steamgriddb.com** (it uses a Steam login).
 2. Go to **Preferences → API** and generate a key, then copy it into `STEAMGRIDDB_KEY`.
 
+### PlayStation library sync (optional)
+
+Sony has no official API for this. The sync uses the same unofficial web API that library.playstation.com uses, so it could stop working if Sony changes it.
+
+1. Sign in at **playstation.com** in a browser.
+2. In the same browser, open **https://ca.account.sony.com/api/v1/ssocookie**. It shows `{"npsso":"..."}`.
+3. Copy the 64-character value into `PSN_NPSSO`, then redeploy.
+4. In the app, open **Tools → Sync PlayStation library**.
+
+The NPSSO code works like your PlayStation password: keep it only in the compose file on the NAS. It lasts about two months, and getting a new one cancels the old one. When it expires, the sync says so; repeat these steps.
+
+The sync adds digital PS4 and PS5 games (not disc games or PS3/Vita). Games you only have through PS Plus get a **PS Plus** label and filter. If a PS Plus game later drops out of your library, it's labeled **PS Plus · gone**. You can correct any game with the PS Plus checkbox in its Edit form, and syncs will leave your choice alone.
+
 **Never commit a compose file with real keys to this repo.** The repo is public.
 
 ---

@@ -20,10 +20,11 @@ const KEYS = {
   bgg: env('BGG_TOKEN'),
   steamKey: env('STEAM_API_KEY'),
   steamgrid: env('STEAMGRIDDB_KEY'),
+  npsso: env('PSN_NPSSO'),
   steamId: env('STEAM_ID'),
 };
 const UA = 'OurNightIn/1.0 (home media shelf)';
-const IMAGE_HOSTS = ['images.igdb.com', 'i.discogs.com', 'cf.geekdo-images.com', 'shared.steamstatic.com', 'cdn.cloudflare.steamstatic.com', 'cdn.akamai.steamstatic.com', 'steamcdn-a.akamaihd.net', 'cdn2.steamgriddb.com'];
+const IMAGE_HOSTS = ['images.igdb.com', 'i.discogs.com', 'cf.geekdo-images.com', 'shared.steamstatic.com', 'cdn.cloudflare.steamstatic.com', 'cdn.akamai.steamstatic.com', 'steamcdn-a.akamaihd.net', 'cdn2.steamgriddb.com', 'image.api.playstation.com'];
 
 fs.mkdirSync(IMG, { recursive: true });
 
@@ -94,6 +95,12 @@ function clean(body, prev) {
     steamAppId: Number.isInteger(body.steamAppId) && body.steamAppId > 0 ? body.steamAppId : (prev?.steamAppId || null),
     dupOk: body.dupOk === undefined ? !!prev?.dupOk : !!body.dupOk,
     archived: body.archived === undefined ? !!prev?.archived : !!body.archived,
+    // PlayStation: psPlus = only playable with an active PS Plus membership. psPlusManual = the user set it, so syncs leave it alone.
+    psPlus: body.psPlus === undefined ? !!prev?.psPlus : !!body.psPlus,
+    psPlusManual: body.psPlusManual === undefined ? !!prev?.psPlusManual : !!body.psPlusManual,
+    psPlusGone: body.psPlusGone === undefined ? !!prev?.psPlusGone : !!body.psPlusGone,
+    psnIds: Array.isArray(body.psnIds) ? strList(body.psnIds, 60, 20) : (prev?.psnIds || []),
+    psnImage: typeof body.psnImage === 'string' && /^https:\/\/image\.api\.playstation\.com\//.test(body.psnImage) ? body.psnImage.slice(0, 500) : (prev?.psnImage || ''),
     created: prev?.created || Date.now(),
     updated: Date.now(),
   };
@@ -398,6 +405,8 @@ async function findCover(it) {
       }
     }
   }
+  // Last resort for PlayStation games: the square icon from the PlayStation library.
+  if (it.psnImage) { try { return { hit: {}, img: await fetchImage(it.psnImage) }; } catch {} }
   return null;
 }
 // Everything any source suggests, for the review screen.
@@ -573,6 +582,116 @@ async function syncSteam() {
   steamJob.finished = Date.now();
 }
 
+// ---------- PlayStation library sync (unofficial PlayStation web API, same one library.playstation.com uses) ----------
+const PSN_AUTH = 'https://ca.account.sony.com/api/authz/v3/oauth';
+const PSN_CLIENT = '09515159-7237-4370-9b40-3806e67c0891';
+const PSN_REDIRECT = 'com.scee.psxandroid.scecompcall://redirect';
+const PSN_BASIC = 'Basic MDk1MTUxNTktNzIzNy00MzcwLTliNDAtMzgwNmU2N2MwODkxOnVjUGprYTV0bnRCMktxc1A=';
+const PSN_PURCHASED_HASH = '827a423f6a8ddca4107ac01395af2ec0eafd8396fc7fa204aaf9b7ed2eefa168';
+async function psnAccessToken() {
+  const q = new URLSearchParams({ access_type: 'offline', client_id: PSN_CLIENT, redirect_uri: PSN_REDIRECT, response_type: 'code', scope: 'psn:mobile.v2.core psn:clientapp' });
+  const r = await fetch(PSN_AUTH + '/authorize?' + q, { headers: { Cookie: 'npsso=' + KEYS.npsso, 'User-Agent': UA }, redirect: 'manual' });
+  const loc = r.headers.get('location') || '';
+  const code = loc.includes('?code=') ? new URLSearchParams(loc.split('?')[1]).get('code') : null;
+  if (!code) throw httpErr(502, 'PlayStation sign-in failed. Your PSN_NPSSO code has probably expired (they last about 2 months). Get a new one and redeploy.');
+  const t = await fetch(PSN_AUTH + '/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Authorization: PSN_BASIC, 'User-Agent': UA },
+    body: new URLSearchParams({ code, redirect_uri: PSN_REDIRECT, grant_type: 'authorization_code', token_format: 'jwt' }),
+  });
+  const j = await t.json().catch(() => null);
+  if (!t.ok || !j?.access_token) throw httpErr(502, 'PlayStation sign-in failed at the token step. Try again later, or get a new PSN_NPSSO code.');
+  return j.access_token;
+}
+async function psnPurchased(token) {
+  const all = [], size = 100;
+  for (let start = 0, page = 0; page < 60; page++, start += size) {
+    const u = new URL('https://web.np.playstation.com/api/graphql/v1/op');
+    u.searchParams.set('operationName', 'getPurchasedGameList');
+    u.searchParams.set('variables', JSON.stringify({ isActive: true, platform: ['ps4', 'ps5'], size, start, sortBy: 'ACTIVE_DATE', sortDirection: 'desc' }));
+    u.searchParams.set('extensions', JSON.stringify({ persistedQuery: { version: 1, sha256Hash: PSN_PURCHASED_HASH } }));
+    const r = await fetch(u, { headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', 'User-Agent': UA } });
+    const j = await r.json().catch(() => null);
+    const games = j?.data?.purchasedTitlesRetrieve?.games;
+    if (!r.ok || !Array.isArray(games)) throw httpErr(502, "PlayStation didn't return your library (" + r.status + '). Sony may have changed something; tell Claude and include this message.');
+    all.push(...games);
+    if (games.length < size) break;
+    await pause(500);
+  }
+  return all;
+}
+// "Game Name PS4 & PS5" and "Game Name (PS5)" are the same game.
+const psnName = n => String(n || '').replace(/[™®]/g, '').replace(/\(?\b(PS4|PS5)\b(\s*(&|and|\/)\s*\b(PS4|PS5)\b)?\)?\s*(edition|version)?/gi, ' ').replace(/\s+/g, ' ').replace(/[\s\-–:]+$/, '').trim();
+const psnJob = { running: false, total: 0, done: 0, added: 0, matched: 0, plus: 0, gone: 0, error: '', finished: 0 };
+async function syncPsn() {
+  if (psnJob.running) return;
+  Object.assign(psnJob, { running: true, total: 0, done: 0, added: 0, matched: 0, plus: 0, gone: 0, error: '', finished: 0 });
+  try {
+    const token = await psnAccessToken();
+    const raw = (await psnPurchased(token)).filter(g => g && g.name && !g.isPreOrder);
+    // One entry per game: PS4 and PS5 copies (and duplicate entitlements) merge. Purchased beats PS Plus.
+    const games = new Map();
+    for (const g of raw) {
+      const name = psnName(g.name);
+      const key = g.conceptId ? 'c:' + g.conceptId : 'n:' + looseTitle(name);
+      const cur = games.get(key) || { name, ids: new Set(), platforms: new Set(), purchased: false, plus: false, image: '' };
+      cur.ids.add(String(g.conceptId || g.titleId || g.productId || ''));
+      if (/ps5/i.test(g.platform || '')) cur.platforms.add('PS5'); else cur.platforms.add('PS4');
+      if (g.membership === 'PS_PLUS') cur.plus = true; else cur.purchased = true;
+      if (!cur.image && g.image?.url) cur.image = g.image.url;
+      games.set(key, cur);
+    }
+    psnJob.total = games.size;
+    const byPsn = new Map(), byTitle = new Map();
+    for (const [id, it] of Object.entries(items)) {
+      if (it.cat !== 'games') continue;
+      for (const pid of it.psnIds || []) byPsn.set(pid, id);
+      byTitle.set(looseTitle(it.title), id);
+    }
+    const seen = new Set();
+    for (const g of games.values()) {
+      const ids = [...g.ids].filter(Boolean);
+      const plusOnly = g.plus && !g.purchased;
+      let id = ids.map(x => byPsn.get(x)).find(Boolean) || byTitle.get(looseTitle(g.name));
+      const image = /^https:\/\/image\.api\.playstation\.com\//.test(g.image) ? g.image : '';
+      if (id && items[id]) {
+        const cur = items[id];
+        items[id] = {
+          ...cur,
+          tags: mergeTags(cur.tags, { platform: ['PlayStation'] }),
+          psnIds: [...new Set([...(cur.psnIds || []), ...ids])].slice(0, 20),
+          psnImage: cur.psnImage || image,
+          psPlus: cur.psPlusManual ? cur.psPlus : plusOnly,
+          psPlusGone: false,
+          updated: Date.now(),
+        };
+        psnJob.matched++;
+      } else {
+        const it = clean({ cat: 'games', title: g.name, tags: { platform: ['PlayStation'] }, psnIds: ids, psnImage: image, psPlus: plusOnly });
+        id = newId();
+        items[id] = it;
+        byTitle.set(looseTitle(it.title), id);
+        ids.forEach(x => byPsn.set(x, id));
+        psnJob.added++;
+      }
+      if (plusOnly && !items[id].psPlusManual) psnJob.plus++;
+      seen.add(id);
+      psnJob.done++;
+    }
+    // PS Plus games that are no longer in the library (left the catalogue or membership lapsed).
+    for (const [id, it] of Object.entries(items)) {
+      if (it.cat === 'games' && it.psPlus && (it.psnIds || []).length && !seen.has(id) && !it.psPlusGone) { items[id] = { ...it, psPlusGone: true }; psnJob.gone++; }
+    }
+    await persist();
+  } catch (e) {
+    psnJob.error = e.message || 'PlayStation sync failed.';
+  }
+  psnJob.running = false;
+  psnJob.finished = Date.now();
+  // New games have no covers yet: look them up the usual way (PlayStation's own icon as the fallback).
+  if (!psnJob.error && psnJob.added && !coverJob.running) fillCovers(false).catch(() => {});
+}
+
 // ---------- duplicates ----------
 // Groups of items in the same category whose titles match loosely. A group the
 // user marked "not duplicates" stays hidden unless a new item joins it.
@@ -656,7 +775,7 @@ const server = http.createServer(async (req, res) => {
   const p = decodeURIComponent(url.pathname);
   try {
     if (p === '/api/items' && req.method === 'GET') return send(res, 200, Object.entries(items).map(([id, it]) => ({ id, ...it })));
-    if (p === '/api/status') return send(res, 200, { lookup: Object.fromEntries(Object.entries(SOURCES).map(([k, s]) => [k, !!s.ready()])), steam: !!(KEYS.steamKey && KEYS.steamId), steamgrid: !!KEYS.steamgrid });
+    if (p === '/api/status') return send(res, 200, { lookup: Object.fromEntries(Object.entries(SOURCES).map(([k, s]) => [k, !!s.ready()])), steam: !!(KEYS.steamKey && KEYS.steamId), steamgrid: !!KEYS.steamgrid, psn: !!KEYS.npsso });
 
     let m = p.match(/^\/api\/items\/([^/]+)$/);
     if (m) {
@@ -735,6 +854,12 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { ...steamJob, running: true });
     }
     if (p === '/api/steam' && req.method === 'GET') return send(res, 200, steamJob);
+    if (p === '/api/psn' && req.method === 'POST') {
+      if (!KEYS.npsso) throw httpErr(409, 'Add PSN_NPSSO to the compose file first.');
+      if (!psnJob.running) syncPsn();
+      return send(res, 200, { ...psnJob, running: true });
+    }
+    if (p === '/api/psn' && req.method === 'GET') return send(res, 200, psnJob);
     if (p === '/api/items/archive' && req.method === 'POST') {
       const { ids, archived } = await readJson(req);
       if (!Array.isArray(ids) || ids.length > 5000) throw httpErr(400, 'Bad request.');
@@ -797,6 +922,7 @@ server.listen(PORT, () => {
   console.log(`Our night in is running on port ${PORT}. Data folder: ${DATA}`);
   for (const [k, s] of Object.entries(SOURCES)) console.log(`  ${k} lookup: ${s.ready() ? 'on' : 'off (no key)'}`);
   console.log(`  steam sync: ${KEYS.steamKey && KEYS.steamId ? 'on' : 'off (no key)'}`);
+  console.log(`  playstation sync: ${KEYS.npsso ? 'on' : 'off (no PSN_NPSSO)'}`);
   console.log(`  extra game covers: Steam store${KEYS.steamgrid ? ' + SteamGridDB' : ' (add STEAMGRIDDB_KEY for SteamGridDB too)'}`);
   sweepImages();
   setInterval(sweepImages, 6 * 3600 * 1000).unref();

@@ -40,4 +40,6 @@ services:
       STEAM_ID: ""
       # Optional extra source of video game covers: a free key from steamgriddb.com.
       STEAMGRIDDB_KEY: ""
+      # PlayStation library sync: your NPSSO sign-in code. Treat it like a password.
+      PSN_NPSSO: ""
     restart: unless-stopped
