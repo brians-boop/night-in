@@ -735,6 +735,17 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { ...steamJob, running: true });
     }
     if (p === '/api/steam' && req.method === 'GET') return send(res, 200, steamJob);
+    if (p === '/api/items/archive' && req.method === 'POST') {
+      const { ids, archived } = await readJson(req);
+      if (!Array.isArray(ids) || ids.length > 5000) throw httpErr(400, 'Bad request.');
+      let changed = 0;
+      for (const id of ids) {
+        const it = validId(String(id)) && items[id];
+        if (it && !!it.archived !== (archived !== false)) { items[id] = { ...it, archived: archived !== false, updated: Date.now() }; changed++; }
+      }
+      if (changed) await persist();
+      return send(res, 200, { changed });
+    }
     if (p === '/api/duplicates' && req.method === 'GET') return send(res, 200, findDuplicates());
     if (p === '/api/duplicates/resolve' && req.method === 'POST') {
       const { keep, remove, merge } = await readJson(req);

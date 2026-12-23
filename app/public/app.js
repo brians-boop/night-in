@@ -220,6 +220,8 @@ function showTools(msg=''){
   <div id="coverBox"></div></div>
   <div class="grp"><b>Steam library</b><p style="margin:0">Adds every game you own on Steam with its Steam cover and co-op details. Games already on your shelf get their missing cover and tags filled in instead of a second copy. Run it again any time to pick up new purchases.</p>
   <div id="steamBox"></div></div>
+  <div class="grp"><b>Archive from a Steam collection</b><p style="margin:0">Pick the Steam file that holds your collections, choose one (like "Archive"), and archive every game in it at once. It only finds games linked to Steam, so run the Steam library sync first. On Windows the file is usually at <code>C:\\Program Files (x86)\\Steam\\userdata\\(number)\\config\\cloudstorage\\cloud-storage-namespace-1.json</code>.</p>
+  <label class="btn soft" style="width:max-content">Choose Steam file<input type="file" id="steamColFile" accept=".json,application/json" style="display:none"></label></div>
   <div class="grp"><b>Duplicates</b><p style="margin:0">Finds items that look like the same thing listed twice, like "Witcher 3" and "The Witcher 3". You choose which one to keep, one at a time, and nothing is removed until you confirm.</p><button class="btn soft" style="width:max-content" data-act="dups">Find duplicates</button></div>
   <div class="grp"><b>Backup</b><p style="margin:0">Download your whole list (covers not included) as a file you can import again later.</p><a class="btn soft" style="width:max-content" href="/api/export" download>Download backup</a></div>
   ${msg?`<p class="note" style="margin:0">${esc(msg)}</p>`:''}`);
@@ -260,6 +262,67 @@ async function importFile(f){
     await load();
     showTools(`Imported ${r.added} item${r.added===1?'':'s'}${r.skipped?`, skipped ${r.skipped} already on your shelf`:''}.`);
   }catch(e){showTools(e.message)}
+}
+
+/* ---- archive from a Steam collection ---- */
+let col=null;
+function parseSteamCollections(text){
+  let data;try{data=JSON.parse(text)}catch(e){throw new Error("That file couldn't be read. Pick cloud-storage-namespace-1.json from Steam's cloudstorage folder.")}
+  const entries=Array.isArray(data)?data:Object.entries(data||{});
+  const special={favorite:'Favorites',hidden:'Hidden'},out=[];
+  for(const e of entries){
+    const [key,obj]=Array.isArray(e)?e:[e?.key,e];
+    if(!String(key||'').startsWith('user-collections.')||!obj||obj.is_deleted||typeof obj.value!=='string')continue;
+    let v;try{v=JSON.parse(obj.value)}catch(_){continue}
+    const removed=new Set((v.removed||[]).map(Number));
+    const apps=[...new Set((v.added||[]).map(Number))].filter(a=>a&&!removed.has(a));
+    out.push({id:v.id||key,name:v.name||special[v.id]||'Untitled collection',apps,dynamic:!!v.filterSpec&&!apps.length});
+  }
+  if(!out.length)throw new Error("No Steam collections were found in that file. Make sure it's cloud-storage-namespace-1.json.");
+  return out.sort((a,b)=>(b.name.toLowerCase()==='archive')-(a.name.toLowerCase()==='archive')||a.name.localeCompare(b.name));
+}
+function colMatches(c){
+  const want=new Set(c.apps),hits=[...items.values()].filter(i=>i.cat==='games'&&i.steamAppId&&want.has(i.steamAppId));
+  return {todo:hits.filter(i=>!i.archived),already:hits.filter(i=>i.archived),missing:c.apps.length-hits.length};
+}
+async function openSteamCollections(f){
+  try{col={list:parseSteamCollections(await f.text()),pick:null,done:null,err:''};drawCollections()}
+  catch(e){showTools(e.message)}
+}
+function drawCollections(){
+  const st=col;if(!st)return;
+  const linked=[...items.values()].filter(i=>i.cat==='games'&&i.steamAppId).length;
+  if(st.done){
+    open(`<div class="dhead"><h2>Archived ${st.done.ids.length} game${st.done.ids.length===1?'':'s'}</h2><button class="x" data-act="close" aria-label="Close">${xIcon}</button></div>
+    <p>Games from "${esc(st.done.name)}" are now under Show → Archived.</p>
+    ${st.err?`<p class="err">${esc(st.err)}</p>`:''}
+    <div class="acts"><button class="btn pri" data-act="close">Done</button><button class="btn soft" data-act="colUndo">Undo</button><button class="btn soft" data-act="colBack">Pick another collection</button></div>`);return;
+  }
+  const c=st.pick&&st.list.find(x=>x.id===st.pick);
+  if(c){
+    const m=colMatches(c);
+    open(`<div class="dhead"><span class="count">Steam collection</span><button class="x" data-act="close" aria-label="Close">${xIcon}</button></div>
+    <h2>Archive ${m.todo.length} game${m.todo.length===1?'':'s'} from "${esc(c.name)}"?</h2>
+    ${m.todo.length?`<ol class="names">${m.todo.sort((a,b)=>a.title.localeCompare(b.title,undefined,{sensitivity:'base'})).map(i=>`<li>${esc(i.title)}</li>`).join('')}</ol>`:''}
+    <p class="played" style="margin:0">${[m.already.length?`${m.already.length} already archived`:'',m.missing?`${m.missing} not on your shelf or not linked to Steam yet${linked?'':' (run Tools → Sync Steam library first)'}`:''].filter(Boolean).join('. ')||'Every game in this collection is on your shelf.'}</p>
+    ${st.err?`<p class="err">${esc(st.err)}</p>`:''}
+    <div class="acts">${m.todo.length?`<button class="btn pri" data-act="colGo">Archive ${m.todo.length} game${m.todo.length===1?'':'s'}</button>`:''}<button class="btn soft" data-act="colBack">Back</button></div>`);return;
+  }
+  open(`<div class="dhead"><h2>Your Steam collections</h2><button class="x" data-act="close" aria-label="Close">${xIcon}</button></div>
+  <p style="margin:0">Pick the collection to archive.${linked?'':' None of your games are linked to Steam yet, so run Tools → Sync Steam library first.'}</p>
+  <div class="colls">${st.list.map(x=>{const m=colMatches(x);return `<button type="button" data-col="${esc(x.id)}" ${x.dynamic?'disabled':''}><span>${esc(x.name)}</span><small>${x.dynamic?'Dynamic collection, not supported':`${x.apps.length} game${x.apps.length===1?'':'s'}, ${m.todo.length} to archive`}</small></button>`}).join('')}</div>
+  <div class="acts"><button class="btn soft" data-act="tools">Back to tools</button></div>`);
+}
+async function colArchive(archived){
+  const st=col;
+  const ids=archived?colMatches(st.list.find(x=>x.id===st.pick)).todo.map(i=>i.id):st.done.ids;
+  try{
+    await api('/api/items/archive',{method:'POST',body:JSON.stringify({ids,archived})});
+    ids.forEach(id=>{const it=items.get(id);if(it)items.set(id,{...it,archived})});render();
+    if(archived){st.done={ids,name:st.list.find(x=>x.id===st.pick).name};st.err=''}
+    else{status(`Undone: ${ids.length} game${ids.length===1?'':'s'} back on your shelf.`,5000);st.done=null}
+    drawCollections();
+  }catch(e){st.err=e.message;drawCollections()}
 }
 
 /* ---- review missing covers ---- */
@@ -392,11 +455,12 @@ $('grid').addEventListener('click',e=>{const a=e.target.closest('[data-act]');if
 $('addBtn').addEventListener('click',()=>showForm());
 $('pickBtn').addEventListener('click',()=>pick());
 $('toolsBtn').addEventListener('click',()=>showTools());
-dlg.addEventListener('close',()=>{dupState=null;rev=null;clearTimeout(spinT);clearTimeout(coverPoll);clearTimeout(steamPoll);delArm=null;if(draft?.preview)URL.revokeObjectURL(draft.preview);draft=null});
+dlg.addEventListener('close',()=>{dupState=null;rev=null;col=null;clearTimeout(spinT);clearTimeout(coverPoll);clearTimeout(steamPoll);delArm=null;if(draft?.preview)URL.revokeObjectURL(draft.preview);draft=null});
 body.addEventListener('click',e=>{
   const fc=e.target.closest('[data-fcat]');if(fc){syncDraft();if(draft.cat!==fc.dataset.fcat){draft.cat=fc.dataset.fcat;draft.results=null;draft.picked=-1;draft.lerr=''}drawForm();return}
   const fg=e.target.closest('[data-fg]');if(fg){const g=fg.dataset.fg,v=fg.dataset.v,a=draft.tags[g]||[];draft.tags[g]=a.includes(v)?a.filter(x=>x!==v):[...a,v];fg.setAttribute('aria-pressed',draft.tags[g].includes(v));return}
   const pk=e.target.closest('[data-pick]');if(pk){pickResult(Number(pk.dataset.pick));return}
+  const cl=e.target.closest('[data-col]');if(cl&&col){col.pick=cl.dataset.col;col.err='';drawCollections();return}
   const cd=e.target.closest('[data-cand]');if(cd&&rev){rev.delArm=false;reviewPick(Number(cd.dataset.cand));return}
   const kp=e.target.closest('[data-keep]');if(kp&&dupState){dupState.pick=kp.dataset.keep;dupState.armed=false;drawDup();return}
   const a=e.target.closest('[data-act]');if(!a)return;const id=a.dataset.id;
@@ -404,12 +468,15 @@ body.addEventListener('click',e=>{
     case'close':close();break;
     case'covers':startCovers(false);break;
     case'dups':startDups();break;
+    case'colGo':colArchive(true);break;
+    case'colUndo':colArchive(false);break;
+    case'colBack':col.pick=null;col.done=null;col.err='';drawCollections();break;
     case'review':startReview();break;
     case'revSearch':reviewLoad($('rq')?.value||'');break;
     case'revSkip':rev.i++;reviewLoad();break;
     case'revDelete':reviewDelete();break;
     case'revPhoto':rev=null;showForm(id);break;
-    case'tools':dupState=null;rev=null;showTools();break;
+    case'tools':dupState=null;rev=null;col=null;showTools();break;
     case'dupRemove':dupRemove();break;
     case'dupNot':dupNot();break;
     case'dupSkip':dupState.skipped++;dupState.i++;dupState.pick=null;dupState.armed=false;dupState.err='';drawDup();break;
@@ -428,7 +495,7 @@ body.addEventListener('click',e=>{
 });
 body.addEventListener('keydown',e=>{if(e.target.id==='lq'&&e.key==='Enter'){e.preventDefault();lookup()}if(e.target.id==='rq'&&e.key==='Enter'){e.preventDefault();reviewLoad(e.target.value)}});
 const useFile=f=>{if(!f||!draft)return;syncDraft();if(draft.preview)URL.revokeObjectURL(draft.preview);draft.file=f;draft.remote=null;draft.preview=URL.createObjectURL(f);drawForm()};
-body.addEventListener('change',e=>{if(e.target.id==='dupMerge'&&dupState)dupState.merge=e.target.checked;if(e.target.id==='file')useFile(e.target.files?.[0]);if(e.target.id==='importFile'&&e.target.files?.[0])importFile(e.target.files[0])});
+body.addEventListener('change',e=>{if(e.target.id==='dupMerge'&&dupState)dupState.merge=e.target.checked;if(e.target.id==='file')useFile(e.target.files?.[0]);if(e.target.id==='importFile'&&e.target.files?.[0])importFile(e.target.files[0]);if(e.target.id==='steamColFile'&&e.target.files?.[0])openSteamCollections(e.target.files[0])});
 document.addEventListener('paste',e=>{if(!draft)return;const f=[...(e.clipboardData?.files||[])].find(f=>f.type.startsWith('image/'));if(f){e.preventDefault();useFile(f)}});
 body.addEventListener('submit',e=>{e.preventDefault();save(false)});
 

@@ -100,6 +100,7 @@ The cover finder also checks the Steam store, with no key needed. For even more 
   - **Import a list:** loads a Night In `.json` list. Items already on the shelf are skipped, so importing twice is safe.
   - **Find missing covers:** looks up every item without a cover on IGDB, then the Steam store, then SteamGridDB (if set up), and downloads the best close match in the background. Matching allows for small differences ("til" vs "Till", a missing "The", Roman numerals) but never mixes up sequels.
   - **Review missing covers:** steps through every item still missing a cover, shows covers from all sources, and lets you tap the right one or search with different words. Items it can't match show under the **Needs a cover** filter. Auto-found covers are labeled on the item's page so you can fix a wrong one.
+  - **Archive from a Steam collection:** pick Steam's `cloud-storage-namespace-1.json` (on Windows usually in `C:\Program Files (x86)\Steam\userdata\<number>\config\cloudstorage\`), choose a collection, check the list, and archive every game in it at once, with Undo. It matches games linked to Steam, so run **Sync Steam library** first. Dynamic collections aren't supported.
   - **Download backup:** saves your list (without covers) as an importable file.
 - Changes show on every device within about 30 seconds.
 

@@ -170,6 +170,12 @@ form{display:grid;gap:16px}
 .cands img,.cands .noimg{width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:8px;background:var(--line);display:block}
 .cands b{font-size:14px;line-height:1.2}
 .cands small{font-size:13px;color:var(--mute);line-height:1.2}
+.colls{display:grid;gap:8px}
+.colls button{display:flex;justify-content:space-between;gap:12px;align-items:center;min-height:56px;padding:10px 16px;border-radius:14px;border:2px solid var(--line);background:var(--bg);text-align:left;font-weight:700}
+.colls button small{color:var(--mute);font-weight:600;font-size:14px;text-align:right}
+.colls button:disabled{opacity:.55;cursor:default}
+.names{max-height:min(320px,40vh);overflow:auto;margin:0;padding:10px 14px 10px 32px;border-radius:12px;background:var(--bg);columns:2 220px;column-gap:24px}
+.names li{break-inside:avoid;padding:2px 0}
 </style>
 <dialog id="dlg"><div class="dbody" id="dbody"></div></dialog>
 
