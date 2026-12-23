@@ -103,7 +103,7 @@ function showDetail(id){
   ${it.archived?'<p class="played"><b>Archived.</b> It only shows under Show → Archived, and Pick for us skips it.</p>':''}
   ${it.coverAuto?'<p class="played">Cover found automatically. Wrong one? Tap Edit to change it.</p>':''}
   ${it.played?`<p class="played">Last picked ${esc(fmtDate(it.played))}</p>`:''}
-  <div class="acts"><button class="btn pri" data-act="tonight" data-id="${esc(id)}">We're doing this tonight</button><button class="btn soft" data-act="fav" data-id="${esc(id)}">${it.fav?'Unfavorite':'Favorite'}</button><button class="btn soft" data-act="archive" data-id="${esc(id)}">${it.archived?'Unarchive':'Archive'}</button><button class="btn soft" data-act="edit" data-id="${esc(id)}">Edit</button><button class="btn danger" data-act="del" data-id="${esc(id)}">Delete</button></div>
+  <div class="acts"><button class="btn soft" data-act="fav" data-id="${esc(id)}">${it.fav?'Unfavorite':'Favorite'}</button><button class="btn soft" data-act="archive" data-id="${esc(id)}">${it.archived?'Unarchive':'Archive'}</button><button class="btn soft" data-act="edit" data-id="${esc(id)}">Edit</button><button class="btn danger" data-act="del" data-id="${esc(id)}">Delete</button></div>
   </div></div>`);
 }
 
