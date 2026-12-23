@@ -86,6 +86,8 @@ function clean(body, prev) {
     img: validImg(body.img || '') ? body.img : null,
     fav: !!body.fav,
     played: /^\d{4}-\d{2}-\d{2}$/.test(body.played || '') ? body.played : null,
+    coverAuto: !!body.coverAuto && validImg(body.img || ''),
+    coverMissed: !!body.coverMissed && !validImg(body.img || ''),
     created: prev?.created || Date.now(),
     updated: Date.now(),
   };
@@ -157,10 +159,8 @@ async function lookupGames(q) {
     for (const p of (g.platforms || []).map(p => p.name)) {
       if (/Nintendo Switch/.test(p)) add(tags, 'platform', 'Switch');
       else if (/^PlayStation [45]|PlayStation 5|PlayStation 4/.test(p)) add(tags, 'platform', 'PlayStation');
-      else if (/Xbox (One|Series)/.test(p)) add(tags, 'platform', 'Xbox');
       else if (/PC \(Microsoft Windows\)|Mac|Linux/.test(p)) add(tags, 'platform', 'PC');
     }
-    if (!tags.platform && (g.platforms || []).length) add(tags, 'platform', 'Retro');
     const dev = (g.involved_companies || []).find(c => c.developer)?.company?.name || '';
     const year = g.first_release_date ? new Date(g.first_release_date * 1000).getUTCFullYear() : null;
     return {
@@ -270,6 +270,71 @@ async function lookupBoard(q) {
   return out.slice(0, 12).map(({ ratings, ...r }) => r);
 }
 
+// ---------- bulk: import a list, then find covers ----------
+const normTitle = s => String(s || '').toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]/g, '');
+async function importItems(list) {
+  if (!Array.isArray(list)) throw httpErr(400, 'That file has no list of items in it.');
+  if (list.length > 5000) throw httpErr(413, 'That list is too long to import at once.');
+  const have = new Set(Object.values(items).map(i => i.cat + ':' + normTitle(i.title)));
+  let added = 0, skipped = 0;
+  for (const raw of list) {
+    if (!raw || typeof raw !== 'object') { skipped++; continue; }
+    const it = clean({ ...raw, img: null, fav: false, played: null });
+    const key = it.cat + ':' + normTitle(it.title);
+    if (!it.title || have.has(key)) { skipped++; continue; }
+    have.add(key);
+    items[newId()] = it;
+    added++;
+  }
+  if (added) await persist();
+  return { added, skipped };
+}
+
+const coverJob = { running: false, total: 0, done: 0, found: 0, missed: 0, error: '', finished: 0 };
+// Pick the result whose title best matches; only accept a close match so wrong covers are rare.
+function bestMatch(title, results) {
+  const want = normTitle(title);
+  const withCover = results.filter(r => r.cover);
+  const exact = withCover.find(r => normTitle(r.title) === want);
+  if (exact) return exact;
+  const close = withCover.find(r => { const n = normTitle(r.title); return n.length > 3 && (n.startsWith(want) || want.startsWith(n)); });
+  return close || null;
+}
+async function fillCovers(retryMissed) {
+  if (coverJob.running) return;
+  const todo = Object.entries(items).filter(([, it]) => !it.img && SOURCES[it.cat]?.ready() && (retryMissed || !it.coverMissed));
+  Object.assign(coverJob, { running: true, total: todo.length, done: 0, found: 0, missed: 0, error: '', finished: 0 });
+  let failures = 0;
+  for (const [id, it] of todo) {
+    if (!items[id] || items[id].img) { coverJob.done++; continue; }
+    try {
+      const query = it.title.split('/')[0].replace(/\(.*?\)/g, '').trim() || it.title;
+      const hit = bestMatch(query, await SOURCES[it.cat].run(query));
+      const cur = items[id];
+      if (!cur || cur.img) { coverJob.done++; continue; }
+      if (hit) {
+        const img = await fetchImage(hit.cover);
+        items[id] = { ...cur, img, coverAuto: true, coverMissed: false, year: cur.year || hit.year || null, sub: cur.sub || hit.sub || '', updated: Date.now() };
+        coverJob.found++;
+      } else {
+        items[id] = { ...cur, coverMissed: true };
+        coverJob.missed++;
+      }
+      failures = 0;
+      if (coverJob.done % 10 === 0) await persist();
+    } catch (e) {
+      failures++;
+      coverJob.missed++;
+      if (failures >= 5) { coverJob.error = e.message || 'Lookups keep failing.'; break; }
+    }
+    coverJob.done++;
+    await new Promise(r => setTimeout(r, process.env.FAST ? 1 : (it.cat === "board" ? 2500 : 400))); // stay well under each site's rate limit
+  }
+  await persist();
+  coverJob.running = false;
+  coverJob.finished = Date.now();
+}
+
 const SOURCES = {
   games: { ready: () => KEYS.igdbId && KEYS.igdbSecret, run: lookupGames },
   vinyl: { ready: () => KEYS.discogs, run: lookupVinyl },
@@ -347,6 +412,21 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/images/fetch' && req.method === 'POST') {
       const { url: u } = await readJson(req);
       return send(res, 200, { img: await fetchImage(String(u || '')) });
+    }
+    if (p === '/api/import' && req.method === 'POST') {
+      let body;
+      try { body = JSON.parse((await readBody(req, 20e6)).toString('utf8') || '{}'); } catch (e) { throw e.status ? e : httpErr(400, "That file isn't a Night In list. Pick the .json file you were given."); }
+      return send(res, 200, await importItems(Array.isArray(body) ? body : body.items));
+    }
+    if (p === '/api/covers' && req.method === 'POST') {
+      const { retryMissed } = await readJson(req);
+      if (!coverJob.running) fillCovers(!!retryMissed).catch(e => { coverJob.running = false; coverJob.error = e.message; });
+      return send(res, 200, coverJob);
+    }
+    if (p === '/api/covers' && req.method === 'GET') return send(res, 200, coverJob);
+    if (p === '/api/export' && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Disposition': 'attachment; filename="night-in-backup.json"', 'Cache-Control': 'no-store' });
+      return res.end(JSON.stringify({ format: 'night-in-import', version: 1, items: Object.values(items) }, null, 1));
     }
     if (p === '/api/lookup' && req.method === 'GET') {
       const cat = url.searchParams.get('cat');

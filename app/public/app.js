@@ -1,9 +1,9 @@
 {
 const CATS={
   games:{label:'Video games',one:'video game',sub:'Series or studio',shape:'3/4',c:'var(--games)',src:'IGDB',groups:[
-    ['mode','Play style',['Co-op','Versus','Take turns','Party']],
+    ['mode','Play style',['Co-op','Versus','Take turns','Party','Solo']],
     ['where','Where',['Couch','Online']],
-    ['platform','Platform',['Switch','PlayStation','Xbox','PC','Retro']],
+    ['platform','Platform',['Switch','PlayStation','PC']],
     ['len','Session',['Quick','One evening','Ongoing']]]},
   vinyl:{label:'Vinyl',one:'record',sub:'Artist',shape:'1/1',c:'var(--vinyl)',src:'Discogs',groups:[
     ['mood','Mood',['Chill','Romantic','Upbeat','Dance','Moody']],
@@ -32,14 +32,14 @@ async function api(path,opts={}){
 const putItem=(id,data)=>api('/api/items/'+encodeURIComponent(id),{method:'PUT',body:JSON.stringify(data)});
 
 let items=new Map(),loaded=false,lookupOn={};
-let view={cat:'games',f:{},fav:false,fresh:false,q:''};
-try{const d=JSON.parse(localStorage.getItem('nightin-view'));if(d&&CATS[d.cat])view={cat:d.cat,f:d.f||{},fav:!!d.fav,fresh:!!d.fresh,q:d.q||''}}catch(e){}
+let view={cat:'games',f:{},fav:false,fresh:false,nocover:false,q:''};
+try{const d=JSON.parse(localStorage.getItem('nightin-view'));if(d&&CATS[d.cat])view={cat:d.cat,f:d.f||{},fav:!!d.fav,fresh:!!d.fresh,nocover:!!d.nocover,q:d.q||''}}catch(e){}
 const saveView=()=>{try{localStorage.setItem('nightin-view',JSON.stringify(view))}catch(e){}};
 
 const imgUrl=it=>it.img?'/img/'+encodeURIComponent(it.img):'';
 const coverHTML=(it,extra='')=>{const c=CATS[it.cat];const u=imgUrl(it);
   return `<div class="cover" style="aspect-ratio:${c.shape};--acc:${c.c}">${u?`<img src="${esc(u)}" alt="" loading="lazy">`:`<div class="ph">${esc(it.title)}</div>`}${extra}</div>`};
-const tagList=it=>{const c=CATS[it.cat];const out=[];c.groups.forEach(([k])=>(it.tags?.[k]||[]).forEach(v=>out.push(v)));(it.custom||[]).forEach(v=>out.push(v));return out};
+const tagList=it=>{const c=CATS[it.cat];const out=[];c.groups.forEach(([k,,opts])=>(it.tags?.[k]||[]).forEach(v=>opts.includes(v)&&out.push(v)));(it.custom||[]).forEach(v=>out.push(v));return out};
 
 function filtered(){
   const q=view.q.trim().toLowerCase();
@@ -47,6 +47,7 @@ function filtered(){
     if(it.cat!==view.cat)return false;
     if(view.fav&&!it.fav)return false;
     if(view.fresh&&it.played)return false;
+    if(view.nocover&&it.img)return false;
     for(const[k,vals]of Object.entries(view.f)){if(!vals.length)continue;
       const have=k==='_custom'?(it.custom||[]):(it.tags?.[k]||[]);
       if(!vals.some(v=>have.includes(v)))return false}
@@ -64,9 +65,9 @@ function renderFilters(){
   const customs=[...new Set([...items.values()].filter(i=>i.cat===view.cat).flatMap(i=>i.custom||[]))].sort();
   const rows=c.groups.map(g=>g);
   if(customs.length)rows.push(['_custom','Your tags',customs]);
-  const any=Object.values(view.f).some(v=>v.length)||view.fav||view.fresh;
+  const any=Object.values(view.f).some(v=>v.length)||view.fav||view.fresh||view.nocover;
   $('filters').innerHTML=rows.map(([k,l,opts])=>`<div class="frow"><b>${esc(l)}</b>${opts.map(o=>`<button class="chip" data-g="${esc(k)}" data-v="${esc(o)}" aria-pressed="${(view.f[k]||[]).includes(o)}">${esc(o)}</button>`).join('')}</div>`).join('')+
-    `<div class="frow"><b>Show</b><button class="chip" data-t="fav" aria-pressed="${view.fav}">Favorites</button><button class="chip" data-t="fresh" aria-pressed="${view.fresh}">Haven't tried yet</button>${any?'<button class="chip clear" data-t="clear">Clear filters</button>':''}</div>`;
+    `<div class="frow"><b>Show</b><button class="chip" data-t="fav" aria-pressed="${view.fav}">Favorites</button><button class="chip" data-t="fresh" aria-pressed="${view.fresh}">Haven't tried yet</button><button class="chip" data-t="nocover" aria-pressed="${view.nocover}">Needs a cover</button>${any?'<button class="chip clear" data-t="clear">Clear filters</button>':''}</div>`;
 }
 function renderGrid(){
   const list=filtered(),c=CATS[view.cat];
@@ -95,6 +96,7 @@ function showDetail(id){
   <div class="detail">${coverHTML(it)}<div class="meta"><h2>${esc(it.title)}</h2>${it.sub||it.year?`<p class="sub">${esc([it.sub,it.year].filter(Boolean).join(' · '))}</p>`:''}
   <div class="tags">${tagList(it).map(t=>`<span class="tag">${esc(t)}</span>`).join('')}</div>
   ${it.notes?`<p class="notes">${esc(it.notes)}</p>`:''}
+  ${it.coverAuto?'<p class="played">Cover found automatically. Wrong one? Tap Edit to change it.</p>':''}
   <p class="played">${it.played?'Last picked '+esc(fmtDate(it.played)):"You haven't tried this one together yet."}</p>
   <div class="acts"><button class="btn pri" data-act="tonight" data-id="${esc(id)}">We're doing this tonight</button><button class="btn soft" data-act="fav" data-id="${esc(id)}">${it.fav?'Unfavorite':'Favorite'}</button><button class="btn soft" data-act="edit" data-id="${esc(id)}">Edit</button><button class="btn danger" data-act="del" data-id="${esc(id)}">Delete</button></div>
   </div></div>`);
@@ -178,7 +180,7 @@ async function save(more){
     if(d.file){const blob=await shrink(d.file);img=(await api('/api/images',{method:'POST',body:blob,headers:{'Content-Type':'image/jpeg'}})).img}
     else if(d.remote){img=(await api('/api/images/fetch',{method:'POST',body:JSON.stringify({url:d.remote})})).img}
     const c=CATS[d.cat],tags={};
-    c.groups.forEach(([k])=>{if(d.tags[k]?.length)tags[k]=d.tags[k]});
+    c.groups.forEach(([k,,opts])=>{const v=(d.tags[k]||[]).filter(x=>opts.includes(x));if(v.length)tags[k]=v});
     const prev=d.id?items.get(d.id):null;
     const data={cat:d.cat,title:d.title.trim(),sub:d.sub.trim(),year:d.year,notes:d.notes.trim(),tags,custom:d.custom.split(',').map(s=>s.trim()).filter(Boolean),img:img||null,fav:!!prev?.fav,played:prev?.played||null};
     const saved=d.id?await putItem(d.id,data):await api('/api/items',{method:'POST',body:JSON.stringify(data)});
@@ -200,6 +202,41 @@ async function del(id,btn){
   delArm=null;
   try{await api('/api/items/'+encodeURIComponent(id),{method:'DELETE'});items.delete(id);close();render()}
   catch(e){btn.textContent='Could not delete'}
+}
+
+/* ---- tools: import, covers, backup ---- */
+let coverPoll=null;
+function showTools(msg=''){
+  const missing=[...items.values()].filter(i=>!i.img).length;
+  open(`<div class="dhead"><h2>Shelf tools</h2><button class="x" data-act="close" aria-label="Close">${xIcon}</button></div>
+  <div class="grp"><b>Import a list</b><p style="margin:0">Pick a Night In list file (.json). Anything already on your shelf is skipped, so it's safe to import the same file twice.</p>
+  <label class="btn soft" style="width:max-content">Choose file<input type="file" id="importFile" accept=".json,application/json" style="display:none"></label></div>
+  <div class="grp"><b>Find missing covers</b><p style="margin:0">${missing} item${missing===1?'':'s'} without a cover. The server looks each one up and downloads the best match. It runs in the background, and you can close this and keep using the app.</p>
+  <div id="coverBox"></div></div>
+  <div class="grp"><b>Backup</b><p style="margin:0">Download your whole list (covers not included) as a file you can import again later.</p><a class="btn soft" style="width:max-content" href="/api/export" download>Download backup</a></div>
+  ${msg?`<p class="note" style="margin:0">${esc(msg)}</p>`:''}`);
+  drawCovers();
+}
+async function drawCovers(job){
+  const box=$('coverBox');if(!box)return;
+  if(!job){try{job=await api('/api/covers')}catch(e){box.innerHTML=`<p class="err">${esc(e.message)}</p>`;return}}
+  if(!$('coverBox'))return;
+  const on=Object.values(lookupOn).some(Boolean);
+  if(job.running){box.innerHTML=`<p style="margin:0;font-weight:700">Working… ${job.done} of ${job.total} checked, ${job.found} covers found</p>`;clearTimeout(coverPoll);coverPoll=setTimeout(()=>{load();drawCovers()},3000);return}
+  const last=job.finished?`<p style="margin:0" class="played">Last run: ${job.found} found, ${job.missed} not matched${job.error?'. Stopped early: '+esc(job.error):''}.</p>`:'';
+  box.innerHTML=last+(on?`<div class="acts"><button class="btn pri" data-act="covers">Find covers</button><button class="btn soft" data-act="coversAll">Also retry ones it couldn't match</button></div>`:'<p class="err" style="margin:0">Add a lookup key on the server first.</p>');
+}
+async function startCovers(retryMissed){
+  try{const job=await api('/api/covers',{method:'POST',body:JSON.stringify({retryMissed})});drawCovers({...job,running:true})}
+  catch(e){showTools(e.message)}
+}
+async function importFile(f){
+  try{
+    const text=await f.text();
+    const r=await api('/api/import',{method:'POST',body:text});
+    await load();
+    showTools(`Imported ${r.added} item${r.added===1?'':'s'}${r.skipped?`, skipped ${r.skipped} already on your shelf`:''}.`);
+  }catch(e){showTools(e.message)}
 }
 
 /* ---- pick for us ---- */
@@ -224,16 +261,17 @@ function pick(){
 /* ---- events ---- */
 $('tabs').addEventListener('click',e=>{const t=e.target.closest('[data-cat]');if(!t)return;view.cat=t.dataset.cat;view.f={};saveView();render()});
 $('filters').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
-  if(b.dataset.t==='clear'){view.f={};view.fav=false;view.fresh=false}
+  if(b.dataset.t==='clear'){view.f={};view.fav=false;view.fresh=false;view.nocover=false}
   else if(b.dataset.t){view[b.dataset.t]=!view[b.dataset.t]}
   else{const g=b.dataset.g,v=b.dataset.v,a=view.f[g]||[];view.f[g]=a.includes(v)?a.filter(x=>x!==v):[...a,v]}
   saveView();renderFilters();renderGrid()});
 $('q').addEventListener('input',e=>{view.q=e.target.value;saveView();renderGrid()});
-$('grid').addEventListener('click',e=>{const a=e.target.closest('[data-act]');if(a){if(a.dataset.act==='add')showForm();if(a.dataset.act==='clear'){view.f={};view.fav=false;view.fresh=false;view.q='';saveView();render()}return}
+$('grid').addEventListener('click',e=>{const a=e.target.closest('[data-act]');if(a){if(a.dataset.act==='add')showForm();if(a.dataset.act==='clear'){view.f={};view.fav=false;view.fresh=false;view.nocover=false;view.q='';saveView();render()}return}
   const c=e.target.closest('.card');if(c)showDetail(c.dataset.id)});
 $('addBtn').addEventListener('click',()=>showForm());
 $('pickBtn').addEventListener('click',()=>pick());
-dlg.addEventListener('close',()=>{clearTimeout(spinT);delArm=null;if(draft?.preview)URL.revokeObjectURL(draft.preview);draft=null});
+$('toolsBtn').addEventListener('click',()=>showTools());
+dlg.addEventListener('close',()=>{clearTimeout(spinT);clearTimeout(coverPoll);delArm=null;if(draft?.preview)URL.revokeObjectURL(draft.preview);draft=null});
 body.addEventListener('click',e=>{
   const fc=e.target.closest('[data-fcat]');if(fc){syncDraft();if(draft.cat!==fc.dataset.fcat){draft.cat=fc.dataset.fcat;draft.results=null;draft.picked=-1;draft.lerr=''}drawForm();return}
   const fg=e.target.closest('[data-fg]');if(fg){const g=fg.dataset.fg,v=fg.dataset.v,a=draft.tags[g]||[];draft.tags[g]=a.includes(v)?a.filter(x=>x!==v):[...a,v];fg.setAttribute('aria-pressed',draft.tags[g].includes(v));return}
@@ -241,6 +279,8 @@ body.addEventListener('click',e=>{
   const a=e.target.closest('[data-act]');if(!a)return;const id=a.dataset.id;
   switch(a.dataset.act){
     case'close':close();break;
+    case'covers':startCovers(false);break;
+    case'coversAll':startCovers(true);break;
     case'look':lookup();break;
     case'saveMore':save(true);break;
     case'edit':showForm(id);break;
@@ -253,7 +293,7 @@ body.addEventListener('click',e=>{
 });
 body.addEventListener('keydown',e=>{if(e.target.id==='lq'&&e.key==='Enter'){e.preventDefault();lookup()}});
 const useFile=f=>{if(!f||!draft)return;syncDraft();if(draft.preview)URL.revokeObjectURL(draft.preview);draft.file=f;draft.remote=null;draft.preview=URL.createObjectURL(f);drawForm()};
-body.addEventListener('change',e=>{if(e.target.id==='file')useFile(e.target.files?.[0])});
+body.addEventListener('change',e=>{if(e.target.id==='file')useFile(e.target.files?.[0]);if(e.target.id==='importFile'&&e.target.files?.[0])importFile(e.target.files[0])});
 document.addEventListener('paste',e=>{if(!draft)return;const f=[...(e.clipboardData?.files||[])].find(f=>f.type.startsWith('image/'));if(f){e.preventDefault();useFile(f)}});
 body.addEventListener('submit',e=>{e.preventDefault();save(false)});
 

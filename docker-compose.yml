@@ -2,16 +2,34 @@ services:
   night-in:
     image: node:22-alpine
     container_name: night-in
-    working_dir: /app
-    command: ["node", "server.js"]
+    # On every start: get the latest app code from GitHub, then run it.
+    # If GitHub can't be reached, it keeps running the last version it downloaded.
+    command:
+      - sh
+      - -c
+      - |
+        # Change this one line if the repo ever moves to another account or name.
+        REPO=https://github.com/brians-boop/night-in.git
+        command -v git >/dev/null || apk add --no-cache git >/dev/null || echo "Could not install git; using the code already here."
+        if [ -d /code/.git ]; then
+          git -C /code remote set-url origin "$$REPO"
+          if git -C /code fetch --depth 1 origin main && git -C /code reset --hard origin/main; then
+            echo "Updated to: $$(git -C /code log -1 --format='%h %s (%cd)' --date=short)"
+          else
+            echo "Update check failed; starting the version already downloaded."
+          fi
+        else
+          git clone --depth 1 "$$REPO" /code || { echo "First download from GitHub failed. Check the NAS internet connection, then restart."; exit 1; }
+        fi
+        cd /code/app && exec node server.js
     ports:
       - "8787:8787"
     volumes:
-      - ./app:/app:ro
+      - ./code:/code
       - ./data:/data
     environment:
       DATA_DIR: /data
-      # Paste your keys between the quotes, then rebuild the project.
+      # Paste your keys between the quotes, then redeploy the project.
       # Leave any you don't have empty; that category just won't do lookups.
       IGDB_CLIENT_ID: ""
       IGDB_CLIENT_SECRET: ""
