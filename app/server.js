@@ -92,6 +92,7 @@ function clean(body, prev) {
     coverMissed: !!body.coverMissed && !validImg(body.img || ''),
     steamAppId: Number.isInteger(body.steamAppId) && body.steamAppId > 0 ? body.steamAppId : (prev?.steamAppId || null),
     dupOk: body.dupOk === undefined ? !!prev?.dupOk : !!body.dupOk,
+    archived: body.archived === undefined ? !!prev?.archived : !!body.archived,
     created: prev?.created || Date.now(),
     updated: Date.now(),
   };
