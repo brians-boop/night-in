@@ -215,6 +215,7 @@ function showTools(msg=''){
   <div id="coverBox"></div></div>
   <div class="grp"><b>Steam library</b><p style="margin:0">Adds every game you own on Steam with its Steam cover and co-op details. Games already on your shelf get their missing cover and tags filled in instead of a second copy. Run it again any time to pick up new purchases.</p>
   <div id="steamBox"></div></div>
+  <div class="grp"><b>Duplicates</b><p style="margin:0">Finds items that look like the same thing listed twice, like "Witcher 3" and "The Witcher 3". You choose which one to keep, one at a time, and nothing is removed until you confirm.</p><button class="btn soft" style="width:max-content" data-act="dups">Find duplicates</button></div>
   <div class="grp"><b>Backup</b><p style="margin:0">Download your whole list (covers not included) as a file you can import again later.</p><a class="btn soft" style="width:max-content" href="/api/export" download>Download backup</a></div>
   ${msg?`<p class="note" style="margin:0">${esc(msg)}</p>`:''}`);
   drawCovers();drawSteam();
@@ -255,6 +256,53 @@ async function importFile(f){
   }catch(e){showTools(e.message)}
 }
 
+/* ---- duplicates review ---- */
+let dupState=null;
+async function startDups(){
+  open(`<div class="dhead"><h2>Duplicates</h2><button class="x" data-act="close" aria-label="Close">${xIcon}</button></div><p>Looking…</p>`);
+  try{const groups=await api('/api/duplicates');dupState={groups,i:0,removed:0,kept:0,skipped:0,merge:true,pick:null,armed:false,err:''};drawDup()}
+  catch(e){showTools(e.message)}
+}
+function defaultKeep(g){
+  const score=it=>(it.steamAppId?4:0)+(it.img?(it.coverAuto?1:3):0)+tagList(it).length*.5+(it.notes?.5:0)+(it.fav?1:0)+(it.played?.5:0);
+  return [...g].sort((a,b)=>score(b)-score(a))[0].id;
+}
+function drawDup(){
+  const st=dupState;if(!st)return;
+  const g=st.groups[st.i];
+  if(!g){
+    const none=!st.groups.length;
+    open(`<div class="dhead"><h2>${none?'No duplicates':'All done'}</h2><button class="x" data-act="close" aria-label="Close">${xIcon}</button></div>
+      <p>${none?'Nothing on your shelf looks like it\'s listed twice.':`Removed ${st.removed} duplicate${st.removed===1?'':'s'}${st.kept?`, kept ${st.kept} pair${st.kept===1?'':'s'} marked as not duplicates`:''}${st.skipped?`, skipped ${st.skipped} for later`:''}.`}</p>
+      <div class="acts"><button class="btn pri" data-act="close">Done</button><button class="btn soft" data-act="tools">Back to tools</button></div>`);
+    return;
+  }
+  if(!st.pick||!g.some(x=>x.id===st.pick))st.pick=defaultKeep(g);
+  const n=g.length-1,c=CATS[g[0].cat];
+  open(`<div class="dhead"><span class="count">Possible duplicate ${st.i+1} of ${st.groups.length} · ${esc(c.label)}</span><button class="x" data-act="close" aria-label="Close">${xIcon}</button></div>
+  <h2>Which one do you want to keep?</h2>
+  <div class="dups" role="radiogroup" aria-label="Item to keep">${g.map(it=>{const meta=[it.sub,it.year,it.steamAppId?'From Steam':'',it.fav?'Favorite':'',it.played?'Played '+fmtDate(it.played):''].filter(Boolean).join(' · ');
+    return `<button type="button" class="dup" role="radio" data-keep="${esc(it.id)}" aria-checked="${st.pick===it.id}">${coverHTML(it)}<span><b>${esc(it.title)}</b>${meta?`<small>${esc(meta)}</small>`:''}<small>${esc(tagList(it).join(', ')||'No tags')}</small>${it.notes?`<small>${esc(it.notes)}</small>`:''}<span class="keep">${st.pick===it.id?'Keep this one':'Remove'}</span></span></button>`}).join('')}</div>
+  <label class="check"><input type="checkbox" id="dupMerge" ${st.merge?'checked':''}> Copy the tags, notes and favorite from the removed ${n===1?'one':'ones'} onto the one I keep</label>
+  ${st.err?`<p class="err">${esc(st.err)}</p>`:''}
+  <div class="acts"><button class="btn ${st.armed?'warn':'pri'}" data-act="dupRemove">${st.armed?`Tap again to remove ${n===1?'it':n+' items'}`:`Remove the other ${n===1?'one':n}`}</button><button class="btn soft" data-act="dupNot">Not duplicates</button><button class="btn soft" data-act="dupSkip">Skip for now</button></div>`);
+}
+async function dupRemove(){
+  const st=dupState,g=st.groups[st.i];
+  if(!st.armed){st.armed=true;st.err='';drawDup();return}
+  st.armed=false;
+  try{
+    const saved=await api('/api/duplicates/resolve',{method:'POST',body:JSON.stringify({keep:st.pick,remove:g.filter(x=>x.id!==st.pick).map(x=>x.id),merge:st.merge})});
+    g.forEach(x=>{if(x.id!==st.pick)items.delete(x.id)});items.set(saved.id,saved);render();
+    st.removed+=g.length-1;st.i++;st.pick=null;st.err='';drawDup();
+  }catch(e){st.err=e.message;drawDup()}
+}
+async function dupNot(){
+  const st=dupState,g=st.groups[st.i];
+  try{await api('/api/duplicates/ignore',{method:'POST',body:JSON.stringify({ids:g.map(x=>x.id)})});g.forEach(x=>{const it=items.get(x.id);if(it)items.set(x.id,{...it,dupOk:true})});st.kept++;st.i++;st.pick=null;st.armed=false;st.err='';drawDup()}
+  catch(e){st.err=e.message;drawDup()}
+}
+
 /* ---- pick for us ---- */
 let spinT=null;
 function pick(){
@@ -287,15 +335,21 @@ $('grid').addEventListener('click',e=>{const a=e.target.closest('[data-act]');if
 $('addBtn').addEventListener('click',()=>showForm());
 $('pickBtn').addEventListener('click',()=>pick());
 $('toolsBtn').addEventListener('click',()=>showTools());
-dlg.addEventListener('close',()=>{clearTimeout(spinT);clearTimeout(coverPoll);clearTimeout(steamPoll);delArm=null;if(draft?.preview)URL.revokeObjectURL(draft.preview);draft=null});
+dlg.addEventListener('close',()=>{dupState=null;clearTimeout(spinT);clearTimeout(coverPoll);clearTimeout(steamPoll);delArm=null;if(draft?.preview)URL.revokeObjectURL(draft.preview);draft=null});
 body.addEventListener('click',e=>{
   const fc=e.target.closest('[data-fcat]');if(fc){syncDraft();if(draft.cat!==fc.dataset.fcat){draft.cat=fc.dataset.fcat;draft.results=null;draft.picked=-1;draft.lerr=''}drawForm();return}
   const fg=e.target.closest('[data-fg]');if(fg){const g=fg.dataset.fg,v=fg.dataset.v,a=draft.tags[g]||[];draft.tags[g]=a.includes(v)?a.filter(x=>x!==v):[...a,v];fg.setAttribute('aria-pressed',draft.tags[g].includes(v));return}
   const pk=e.target.closest('[data-pick]');if(pk){pickResult(Number(pk.dataset.pick));return}
+  const kp=e.target.closest('[data-keep]');if(kp&&dupState){dupState.pick=kp.dataset.keep;dupState.armed=false;drawDup();return}
   const a=e.target.closest('[data-act]');if(!a)return;const id=a.dataset.id;
   switch(a.dataset.act){
     case'close':close();break;
     case'covers':startCovers(false);break;
+    case'dups':startDups();break;
+    case'tools':dupState=null;showTools();break;
+    case'dupRemove':dupRemove();break;
+    case'dupNot':dupNot();break;
+    case'dupSkip':dupState.skipped++;dupState.i++;dupState.pick=null;dupState.armed=false;dupState.err='';drawDup();break;
     case'steam':startSteam();break;
     case'coversAll':startCovers(true);break;
     case'look':lookup();break;
@@ -310,7 +364,7 @@ body.addEventListener('click',e=>{
 });
 body.addEventListener('keydown',e=>{if(e.target.id==='lq'&&e.key==='Enter'){e.preventDefault();lookup()}});
 const useFile=f=>{if(!f||!draft)return;syncDraft();if(draft.preview)URL.revokeObjectURL(draft.preview);draft.file=f;draft.remote=null;draft.preview=URL.createObjectURL(f);drawForm()};
-body.addEventListener('change',e=>{if(e.target.id==='file')useFile(e.target.files?.[0]);if(e.target.id==='importFile'&&e.target.files?.[0])importFile(e.target.files[0])});
+body.addEventListener('change',e=>{if(e.target.id==='dupMerge'&&dupState)dupState.merge=e.target.checked;if(e.target.id==='file')useFile(e.target.files?.[0]);if(e.target.id==='importFile'&&e.target.files?.[0])importFile(e.target.files[0])});
 document.addEventListener('paste',e=>{if(!draft)return;const f=[...(e.clipboardData?.files||[])].find(f=>f.type.startsWith('image/'));if(f){e.preventDefault();useFile(f)}});
 body.addEventListener('submit',e=>{e.preventDefault();save(false)});
 

@@ -91,6 +91,7 @@ function clean(body, prev) {
     coverAuto: !!body.coverAuto && validImg(body.img || ''),
     coverMissed: !!body.coverMissed && !validImg(body.img || ''),
     steamAppId: Number.isInteger(body.steamAppId) && body.steamAppId > 0 ? body.steamAppId : (prev?.steamAppId || null),
+    dupOk: body.dupOk === undefined ? !!prev?.dupOk : !!body.dupOk,
     created: prev?.created || Date.now(),
     updated: Date.now(),
   };
@@ -459,6 +460,53 @@ async function syncSteam() {
   steamJob.finished = Date.now();
 }
 
+// ---------- duplicates ----------
+// Groups of items in the same category whose titles match loosely. A group the
+// user marked "not duplicates" stays hidden unless a new item joins it.
+function findDuplicates() {
+  const groups = new Map();
+  for (const [id, it] of Object.entries(items)) {
+    const key = it.cat + ':' + looseTitle(it.title);
+    if (key.endsWith(':')) continue;
+    (groups.get(key) || groups.set(key, []).get(key)).push({ id, ...it });
+  }
+  return [...groups.values()].filter(g => g.length > 1 && !g.every(i => i.dupOk))
+    .sort((a, b) => a[0].title.localeCompare(b[0].title, undefined, { sensitivity: 'base' }));
+}
+async function resolveDuplicate(keepId, removeIds, merge) {
+  const keep = items[keepId];
+  if (!keep) throw httpErr(404, 'That item is gone. Refresh and try again.');
+  const others = removeIds.filter(id => id !== keepId && items[id] && items[id].cat === keep.cat).map(id => ({ id, it: items[id] }));
+  if (!others.length) throw httpErr(400, 'Nothing to remove.');
+  const next = { ...keep, updated: Date.now() };
+  if (merge) {
+    for (const { it } of others) {
+      next.tags = mergeTags(next.tags, it.tags);
+      next.custom = [...new Set([...(next.custom || []), ...(it.custom || [])])];
+      const lines = new Set((next.notes || '').split('\n').filter(Boolean));
+      for (const l of (it.notes || '').split('\n')) if (l && !lines.has(l)) lines.add(l);
+      next.notes = [...lines].join('\n').slice(0, 4000);
+      next.fav = next.fav || !!it.fav;
+      if (it.played && (!next.played || it.played > next.played)) next.played = it.played;
+      next.year = next.year || it.year || null;
+      next.sub = next.sub || it.sub || '';
+      next.steamAppId = next.steamAppId || it.steamAppId || null;
+    }
+  }
+  // Keep a cover if the kept item has none.
+  if (!next.img) {
+    const withImg = others.find(o => o.it.img);
+    if (withImg) { next.img = withImg.it.img; next.coverAuto = !!withImg.it.coverAuto; next.coverMissed = false; withImg.it = { ...withImg.it, img: null }; }
+  }
+  items[keepId] = next;
+  for (const { id, it } of others) {
+    delete items[id];
+    if (it.img && it.img !== next.img) await removeImage(it.img);
+  }
+  await persist();
+  return { id: keepId, ...next };
+}
+
 const SOURCES = {
   games: { ready: () => KEYS.igdbId && KEYS.igdbSecret, run: lookupGames },
   vinyl: { ready: () => KEYS.discogs, run: lookupVinyl },
@@ -554,6 +602,19 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { ...steamJob, running: true });
     }
     if (p === '/api/steam' && req.method === 'GET') return send(res, 200, steamJob);
+    if (p === '/api/duplicates' && req.method === 'GET') return send(res, 200, findDuplicates());
+    if (p === '/api/duplicates/resolve' && req.method === 'POST') {
+      const { keep, remove, merge } = await readJson(req);
+      if (!validId(String(keep || '')) || !Array.isArray(remove) || !remove.every(r => validId(String(r)))) throw httpErr(400, 'Bad request.');
+      return send(res, 200, await resolveDuplicate(keep, remove, merge !== false));
+    }
+    if (p === '/api/duplicates/ignore' && req.method === 'POST') {
+      const { ids } = await readJson(req);
+      if (!Array.isArray(ids)) throw httpErr(400, 'Bad request.');
+      for (const id of ids) if (validId(String(id)) && items[id]) items[id] = { ...items[id], dupOk: true };
+      await persist();
+      return send(res, 200, { ok: true });
+    }
     if (p === '/api/export' && req.method === 'GET') {
       res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Disposition': 'attachment; filename="night-in-backup.json"', 'Cache-Control': 'no-store' });
       return res.end(JSON.stringify({ format: 'night-in-import', version: 1, items: Object.values(items) }, null, 1));
