@@ -38,4 +38,6 @@ services:
       # Steam library sync: your Steam Web API key, and your 17-digit Steam ID or profile name.
       STEAM_API_KEY: ""
       STEAM_ID: ""
+      # Optional extra source of video game covers: a free key from steamgriddb.com.
+      STEAMGRIDDB_KEY: ""
     restart: unless-stopped

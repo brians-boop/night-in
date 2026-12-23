@@ -19,10 +19,11 @@ const KEYS = {
   discogs: env('DISCOGS_TOKEN'),
   bgg: env('BGG_TOKEN'),
   steamKey: env('STEAM_API_KEY'),
+  steamgrid: env('STEAMGRIDDB_KEY'),
   steamId: env('STEAM_ID'),
 };
 const UA = 'OurNightIn/1.0 (home media shelf)';
-const IMAGE_HOSTS = ['images.igdb.com', 'i.discogs.com', 'cf.geekdo-images.com', 'shared.steamstatic.com', 'cdn.cloudflare.steamstatic.com', 'cdn.akamai.steamstatic.com', 'steamcdn-a.akamaihd.net'];
+const IMAGE_HOSTS = ['images.igdb.com', 'i.discogs.com', 'cf.geekdo-images.com', 'shared.steamstatic.com', 'cdn.cloudflare.steamstatic.com', 'cdn.akamai.steamstatic.com', 'steamcdn-a.akamaihd.net', 'cdn2.steamgriddb.com'];
 
 fs.mkdirSync(IMG, { recursive: true });
 
@@ -143,7 +144,7 @@ async function igdbToken() {
 }
 async function lookupGames(q) {
   const token = await igdbToken();
-  const body = `search "${q.replace(/["\\]/g, ' ')}"; fields name,cover.image_id,first_release_date,platforms.name,game_modes.name,multiplayer_modes.offlinecoop,multiplayer_modes.onlinecoop,multiplayer_modes.splitscreen,involved_companies.developer,involved_companies.company.name; limit 12;`;
+  const body = `search "${q.replace(/["\\]/g, ' ')}"; fields name,alternative_names.name,cover.image_id,first_release_date,platforms.name,game_modes.name,multiplayer_modes.offlinecoop,multiplayer_modes.onlinecoop,multiplayer_modes.splitscreen,involved_companies.developer,involved_companies.company.name; limit 20;`;
   const r = await fetch('https://api.igdb.com/v4/games', {
     method: 'POST',
     headers: { 'Client-ID': KEYS.igdbId, Authorization: 'Bearer ' + token, Accept: 'application/json' },
@@ -169,7 +170,7 @@ async function lookupGames(q) {
     const dev = (g.involved_companies || []).find(c => c.developer)?.company?.name || '';
     const year = g.first_release_date ? new Date(g.first_release_date * 1000).getUTCFullYear() : null;
     return {
-      title: g.name, sub: dev, year, tags,
+      title: g.name, alts: (g.alternative_names || []).map(a => a.name).filter(Boolean), sub: dev, year, tags,
       cover: g.cover?.image_id ? `https://images.igdb.com/igdb/image/upload/t_cover_big/${g.cover.image_id}.jpg` : '',
       thumb: g.cover?.image_id ? `https://images.igdb.com/igdb/image/upload/t_cover_small/${g.cover.image_id}.jpg` : '',
       detail: (g.platforms || []).map(p => p.name).slice(0, 3).join(', '),
@@ -296,44 +297,154 @@ async function importItems(list) {
 }
 
 const coverJob = { running: false, total: 0, done: 0, found: 0, missed: 0, error: '', finished: 0 };
-// Pick the result whose title best matches; only accept a close match so wrong covers are rare.
-function bestMatch(title, results) {
-  const want = normTitle(title);
-  const withCover = results.filter(r => r.cover);
-  const exact = withCover.find(r => normTitle(r.title) === want);
-  if (exact) return exact;
-  const close = withCover.find(r => { const n = normTitle(r.title); return n.length > 3 && (n.startsWith(want) || want.startsWith(n)); });
-  return close || null;
+// ---------- cover matching ----------
+// Title key for matching: loose (no "the"/"a", editions, punctuation, roman numerals).
+// A trailing "1" means the first game, same as no number ("Dishonored 1" = "Dishonored").
+const matchKey = t => looseTitle(String(t || '').replace(/^\s*(a|an)\s+/i, '').replace(/[\s:\-]+(1|one|i)\s*$/i, ''));
+const numbersIn = t => (looseTitle(String(t || '').replace(/[\s:\-]+(1|one|i)\s*$/i, '')).match(/\d+/g) || []).join(',');
+function similarity(a, b) {
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  const m = a.length, n = b.length;
+  let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    const cur = [i];
+    for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return 1 - prev[n] / Math.max(m, n);
 }
+// How well a result's title (or one of its alternative names) matches what we're looking for, 0 to 1.
+function matchScore(want, r) {
+  const w = matchKey(want);
+  let best = 0;
+  for (const t of [r.title, ...(r.alts || [])]) {
+    const k = matchKey(t);
+    if (!k) continue;
+    let sc = similarity(w, k);
+    // A missing word or two is fine ("halo master chief collection" vs "halo the master..."), but not extra numbers.
+    const extra = k.includes(w) ? k.replace(w, '') : w.includes(k) ? w.replace(k, '') : null;
+    const leading = extra !== null && (k.startsWith(extra) || w.startsWith(extra));
+    if (w.length >= 6 && extra !== null && !/\d/.test(extra) && (extra.length <= 6 || (leading && extra.length <= 10))) sc = Math.max(sc, 0.9);
+    // Different numbers are different games: "Portal" is not "Portal 2", "FIFA 22" is not "FIFA 23".
+    if (numbersIn(want) !== numbersIn(t)) sc = Math.min(sc, 0.6);
+    best = Math.max(best, sc);
+  }
+  return best;
+}
+function pickBest(want, results, min = 0.86) {
+  let best = null, bestScore = 0;
+  for (const r of results) {
+    if (!r.cover) continue;
+    const sc = matchScore(want, r);
+    if (sc > bestScore) { best = r; bestScore = sc; }
+  }
+  return bestScore >= min ? best : null;
+}
+// Search texts to try, most specific first.
+function queryVariants(title) {
+  const base = String(title || '').split('/')[0]
+    .replace(/\(.*?\)|\[.*?\]/g, ' ').replace(/[*?™®]/g, ' ')
+    .replace(/\btil\b/gi, 'till').replace(/\s+/g, ' ').trim() || String(title || '');
+  const out = [base];
+  const noSub = base.split(/\s*[:\-–—]\s+|\s+-\s*/)[0].trim();
+  if (noSub && noSub !== base && noSub.length >= 3) out.push(noSub);
+  return out;
+}
+const pause = ms => new Promise(r => setTimeout(r, process.env.FAST ? 1 : ms));
+
+// Extra cover sources for video games.
+async function steamStoreSearch(q) {
+  const r = await fetch('https://store.steampowered.com/api/storesearch/?' + new URLSearchParams({ term: q, l: 'english', cc: 'US' }), { headers: { 'User-Agent': UA } });
+  if (!r.ok) return [];
+  const j = await r.json().catch(() => null);
+  return (j?.items || []).filter(x => x.type === 'app' || !x.type).map(x => ({
+    title: x.name, steamAppId: Number(x.id), source: 'Steam',
+    cover: `https://shared.steamstatic.com/store_item_assets/steam/apps/${x.id}/library_600x900.jpg`,
+    thumb: `https://shared.steamstatic.com/store_item_assets/steam/apps/${x.id}/library_600x900.jpg`,
+  }));
+}
+async function steamGridSearch(q, withCovers = 3) {
+  if (!KEYS.steamgrid) return [];
+  const h = { 'User-Agent': UA, Authorization: 'Bearer ' + KEYS.steamgrid };
+  const r = await fetch('https://www.steamgriddb.com/api/v2/search/autocomplete/' + encodeURIComponent(q), { headers: h });
+  if (r.status === 401) throw httpErr(502, 'SteamGridDB rejected the key. Check STEAMGRIDDB_KEY.');
+  if (!r.ok) return [];
+  const games = ((await r.json().catch(() => null))?.data || []).slice(0, withCovers);
+  const out = [];
+  for (const g of games) {
+    const gr = await fetch(`https://www.steamgriddb.com/api/v2/grids/game/${g.id}?dimensions=600x900,342x482,660x930&types=static&nsfw=false&humor=false`, { headers: h });
+    const grid = gr.ok ? ((await gr.json().catch(() => null))?.data || [])[0] : null;
+    if (grid?.url) out.push({ title: g.name, source: 'SteamGridDB', cover: grid.url, thumb: grid.thumb || grid.url, year: g.release_date ? new Date(g.release_date * 1000).getUTCFullYear() : null });
+  }
+  return out;
+}
+// Try every source for one item; returns the best confident match or null.
+async function findCover(it) {
+  const variants = queryVariants(it.title);
+  const want = variants[0];
+  const src = SOURCES[it.cat];
+  const tries = [];
+  if (src?.ready()) tries.push(async q => (await src.run(q)).map(r => ({ ...r, source: src.label })));
+  if (it.cat === 'games') { tries.push(steamStoreSearch); if (KEYS.steamgrid) tries.push(q => steamGridSearch(q)); }
+  for (const run of tries) {
+    for (let v = 0; v < variants.length; v++) {
+      const results = await run(variants[v]);
+      // A shortened search ("Shovel Knight") still has to match the full title closely, or the short one exactly.
+      const hit = pickBest(want, results) || (v > 0 ? pickBest(variants[v], results, 0.95) : null);
+      await pause(it.cat === 'board' ? 2500 : 350);
+      if (hit) {
+        try { return { hit, img: await fetchImage(hit.cover) }; } catch { /* that image failed; keep looking */ }
+      }
+    }
+  }
+  return null;
+}
+// Everything any source suggests, for the review screen.
+async function coverCandidates(it, q) {
+  const text = (q || '').trim() || queryVariants(it.title)[0];
+  const src = SOURCES[it.cat];
+  const jobs = [];
+  if (src?.ready()) jobs.push(src.run(text).then(rs => rs.map(r => ({ ...r, source: src.label }))));
+  if (it.cat === 'games') { jobs.push(steamStoreSearch(text)); if (KEYS.steamgrid) jobs.push(steamGridSearch(text, 4)); }
+  const all = (await Promise.allSettled(jobs)).flatMap(r => (r.status === 'fulfilled' ? r.value : []));
+  const seen = new Set();
+  return all.filter(r => r.cover && !seen.has(r.cover) && seen.add(r.cover))
+    .map(r => ({ ...r, score: matchScore(text, r) }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 18)
+    .map(({ title, sub, year, source, cover, thumb, steamAppId, detail }) => ({ title, sub, year, source, cover, thumb: thumb || cover, steamAppId: steamAppId || null, detail: detail || '' }));
+}
+
 async function fillCovers(retryMissed) {
   if (coverJob.running) return;
-  const todo = Object.entries(items).filter(([, it]) => !it.img && SOURCES[it.cat]?.ready() && (retryMissed || !it.coverMissed));
+  const can = it => !!SOURCES[it.cat]?.ready() || it.cat === 'games';
+  const todo = Object.entries(items).filter(([, it]) => !it.img && can(it) && (retryMissed || !it.coverMissed));
   Object.assign(coverJob, { running: true, total: todo.length, done: 0, found: 0, missed: 0, error: '', finished: 0 });
   let failures = 0;
   for (const [id, it] of todo) {
-    if (!items[id] || items[id].img) { coverJob.done++; continue; }
     try {
-      const query = it.title.split('/')[0].replace(/\(.*?\)/g, '').trim() || it.title;
-      const hit = bestMatch(query, await SOURCES[it.cat].run(query));
+      if (!items[id] || items[id].img) continue;
+      const found = await findCover(it);
       const cur = items[id];
-      if (!cur || cur.img) { coverJob.done++; continue; }
-      if (hit) {
-        const img = await fetchImage(hit.cover);
-        items[id] = { ...cur, img, coverAuto: true, coverMissed: false, year: cur.year || hit.year || null, sub: cur.sub || hit.sub || '', updated: Date.now() };
+      if (!cur || cur.img) { if (found) await removeImage(found.img); continue; }
+      if (found) {
+        const { hit, img } = found;
+        items[id] = { ...cur, img, coverAuto: true, coverMissed: false, year: cur.year || hit.year || null, sub: cur.sub || hit.sub || '', steamAppId: cur.steamAppId || hit.steamAppId || null, updated: Date.now() };
         coverJob.found++;
       } else {
         items[id] = { ...cur, coverMissed: true };
         coverJob.missed++;
       }
       failures = 0;
-      if (coverJob.done % 10 === 0) await persist();
+      if ((coverJob.done + 1) % 10 === 0) await persist();
     } catch (e) {
       failures++;
       coverJob.missed++;
       if (failures >= 5) { coverJob.error = e.message || 'Lookups keep failing.'; break; }
+    } finally {
+      coverJob.done++;
     }
-    coverJob.done++;
-    await new Promise(r => setTimeout(r, process.env.FAST ? 1 : (it.cat === "board" ? 2500 : 400))); // stay well under each site's rate limit
   }
   await persist();
   coverJob.running = false;
@@ -346,7 +457,8 @@ function looseTitle(t) {
   let s = String(t || '').toLowerCase().replace(/[™®©]/g, '').replace(/&/g, ' and ');
   s = s.replace(/\b(game of the year|goty|definitive|enhanced|complete|deluxe|ultimate|anniversary|remastered|special|gold|digital deluxe|standard|director'?s cut)( edition)?\b/g, ' ');
   s = s.replace(/\bedition\b/g, ' ').replace(/^the\s+/, '').replace(/\s+the\s+/g, ' ');
-  s = s.replace(/\biv\b/g, '4').replace(/\biii\b/g, '3').replace(/\bii\b/g, '2');
+  const roman = { ii: 2, iii: 3, iv: 4, v: 5, vi: 6, vii: 7, viii: 8, ix: 9, x: 10, xi: 11, xii: 12, xiii: 13, xv: 15, xvi: 16 };
+  s = s.replace(/\b(xvi|xv|xiii|xii|xi|ix|x|viii|vii|vi|iv|v|iii|ii)\b/g, m => ' ' + roman[m] + ' ');
   return s.replace(/[^a-z0-9]/g, '');
 }
 const STEAM_TAGS = [
@@ -509,9 +621,9 @@ async function resolveDuplicate(keepId, removeIds, merge) {
 }
 
 const SOURCES = {
-  games: { ready: () => KEYS.igdbId && KEYS.igdbSecret, run: lookupGames },
-  vinyl: { ready: () => KEYS.discogs, run: lookupVinyl },
-  board: { ready: () => KEYS.bgg, run: lookupBoard },
+  games: { label: 'IGDB', ready: () => KEYS.igdbId && KEYS.igdbSecret, run: lookupGames },
+  vinyl: { label: 'Discogs', ready: () => KEYS.discogs, run: lookupVinyl },
+  board: { label: 'BoardGameGeek', ready: () => KEYS.bgg, run: lookupBoard },
 };
 
 // ---------- http ----------
@@ -544,7 +656,7 @@ const server = http.createServer(async (req, res) => {
   const p = decodeURIComponent(url.pathname);
   try {
     if (p === '/api/items' && req.method === 'GET') return send(res, 200, Object.entries(items).map(([id, it]) => ({ id, ...it })));
-    if (p === '/api/status') return send(res, 200, { lookup: Object.fromEntries(Object.entries(SOURCES).map(([k, s]) => [k, !!s.ready()])), steam: !!(KEYS.steamKey && KEYS.steamId) });
+    if (p === '/api/status') return send(res, 200, { lookup: Object.fromEntries(Object.entries(SOURCES).map(([k, s]) => [k, !!s.ready()])), steam: !!(KEYS.steamKey && KEYS.steamId), steamgrid: !!KEYS.steamgrid });
 
     let m = p.match(/^\/api\/items\/([^/]+)$/);
     if (m) {
@@ -597,6 +709,26 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, coverJob);
     }
     if (p === '/api/covers' && req.method === 'GET') return send(res, 200, coverJob);
+    m = p.match(/^\/api\/items\/([^/]+)\/candidates$/);
+    if (m && req.method === 'GET') {
+      const it = validId(m[1]) && items[m[1]];
+      if (!it) throw httpErr(404, 'That item is gone.');
+      return send(res, 200, await coverCandidates(it, url.searchParams.get('q') || ''));
+    }
+    m = p.match(/^\/api\/items\/([^/]+)\/cover$/);
+    if (m && req.method === 'POST') {
+      const id = m[1], cur = validId(id) && items[id];
+      if (!cur) throw httpErr(404, 'That item is gone.');
+      const { url: u, steamAppId, year, sub } = await readJson(req);
+      const img = await fetchImage(String(u || ''));
+      const fresh = items[id];
+      if (!fresh) { await removeImage(img); throw httpErr(404, 'That item is gone.'); }
+      const old = fresh.img;
+      items[id] = { ...fresh, img, coverAuto: false, coverMissed: false, steamAppId: fresh.steamAppId || (Number.isInteger(steamAppId) ? steamAppId : null), year: fresh.year || (Number.isInteger(year) ? year : null), sub: fresh.sub || (typeof sub === 'string' ? sub.slice(0, 200) : ''), updated: Date.now() };
+      await persist();
+      if (old && old !== img) await removeImage(old);
+      return send(res, 200, { id, ...items[id] });
+    }
     if (p === '/api/steam' && req.method === 'POST') {
       if (!(KEYS.steamKey && KEYS.steamId)) throw httpErr(409, 'Add STEAM_API_KEY and STEAM_ID to the compose file first.');
       if (!steamJob.running) syncSteam();
@@ -647,6 +779,7 @@ server.listen(PORT, () => {
   console.log(`Our night in is running on port ${PORT}. Data folder: ${DATA}`);
   for (const [k, s] of Object.entries(SOURCES)) console.log(`  ${k} lookup: ${s.ready() ? 'on' : 'off (no key)'}`);
   console.log(`  steam sync: ${KEYS.steamKey && KEYS.steamId ? 'on' : 'off (no key)'}`);
+  console.log(`  extra game covers: Steam store${KEYS.steamgrid ? ' + SteamGridDB' : ' (add STEAMGRIDDB_KEY for SteamGridDB too)'}`);
   sweepImages();
   setInterval(sweepImages, 6 * 3600 * 1000).unref();
 });

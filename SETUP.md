@@ -81,6 +81,13 @@ Paste each key between its quotes in the compose file on the NAS, save, then red
 3. On Steam, go to **Profile → Edit Profile → Privacy Settings** and set **Game details** to **Public**. Steam only shares owned games for public profiles.
 4. In the app, open **Tools → Sync Steam library**.
 
+### Extra game covers: SteamGridDB (optional)
+
+The cover finder also checks the Steam store, with no key needed. For even more coverage, especially older and console games, add SteamGridDB:
+
+1. Sign in at **steamgriddb.com** (it uses a Steam login).
+2. Go to **Preferences → API** and generate a key, then copy it into `STEAMGRIDDB_KEY`.
+
 **Never commit a compose file with real keys to this repo.** The repo is public.
 
 ---
@@ -91,7 +98,8 @@ Paste each key between its quotes in the compose file on the NAS, save, then red
 - **Your own photos:** tap the cover box to take or choose a picture, or paste a copied image.
 - **Tools** (in the header):
   - **Import a list:** loads a Night In `.json` list. Items already on the shelf are skipped, so importing twice is safe.
-  - **Find missing covers:** looks up every item without a cover and downloads the best close match in the background. Items it can't match show under the **Needs a cover** filter. Auto-found covers are labeled on the item's page so you can fix a wrong one.
+  - **Find missing covers:** looks up every item without a cover on IGDB, then the Steam store, then SteamGridDB (if set up), and downloads the best close match in the background. Matching allows for small differences ("til" vs "Till", a missing "The", Roman numerals) but never mixes up sequels.
+  - **Review missing covers:** steps through every item still missing a cover, shows covers from all sources, and lets you tap the right one or search with different words. Items it can't match show under the **Needs a cover** filter. Auto-found covers are labeled on the item's page so you can fix a wrong one.
   - **Download backup:** saves your list (without covers) as an importable file.
 - Changes show on every device within about 30 seconds.
 

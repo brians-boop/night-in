@@ -31,7 +31,7 @@ async function api(path,opts={}){
 }
 const putItem=(id,data)=>api('/api/items/'+encodeURIComponent(id),{method:'PUT',body:JSON.stringify(data)});
 
-let items=new Map(),loaded=false,lookupOn={},steamOn=false;
+let items=new Map(),loaded=false,lookupOn={},steamOn=false,steamGridOn=false;
 let view={cat:'games',f:{},fav:false,fresh:false,nocover:false,archived:false,q:''};
 try{const d=JSON.parse(localStorage.getItem('nightin-view'));if(d&&CATS[d.cat])view={cat:d.cat,f:d.f||{},fav:!!d.fav,fresh:!!d.fresh,nocover:!!d.nocover,archived:!!d.archived,q:d.q||''}}catch(e){}
 const saveView=()=>{try{localStorage.setItem('nightin-view',JSON.stringify(view))}catch(e){}};
@@ -228,10 +228,11 @@ async function drawCovers(job){
   const box=$('coverBox');if(!box)return;
   if(!job){try{job=await api('/api/covers')}catch(e){box.innerHTML=`<p class="err">${esc(e.message)}</p>`;return}}
   if(!$('coverBox'))return;
-  const on=Object.values(lookupOn).some(Boolean);
+  const on=true;
+  const missingN=[...items.values()].filter(i=>!i.img&&!i.archived).length;
   if(job.running){box.innerHTML=`<p style="margin:0;font-weight:700">Working… ${job.done} of ${job.total} checked, ${job.found} covers found</p>`;clearTimeout(coverPoll);coverPoll=setTimeout(()=>{load();drawCovers()},3000);return}
   const last=job.finished?`<p style="margin:0" class="played">Last run: ${job.found} found, ${job.missed} not matched${job.error?'. Stopped early: '+esc(job.error):''}.</p>`:'';
-  box.innerHTML=last+(on?`<div class="acts"><button class="btn pri" data-act="covers">Find covers</button><button class="btn soft" data-act="coversAll">Also retry ones it couldn't match</button></div>`:'<p class="err" style="margin:0">Add a lookup key on the server first.</p>');
+  box.innerHTML=last+(on?`<div class="acts"><button class="btn pri" data-act="covers">Find covers</button><button class="btn soft" data-act="coversAll">Also retry ones it couldn't match</button>${missingN?`<button class="btn soft" data-act="review">Review missing covers (${missingN})</button>`:''}</div><p class="played" style="margin:0">Searches ${esc([lookupOn.games?'IGDB':'',lookupOn.vinyl?'Discogs':'',lookupOn.board?'BoardGameGeek':'','Steam',steamGridOn?'SteamGridDB':''].filter(Boolean).join(', '))}.${steamGridOn?'':' Add a SteamGridDB key on the server for even more game covers.'}</p>`:'<p class="err" style="margin:0">Add a lookup key on the server first.</p>');
 }
 let steamPoll=null;
 async function drawSteam(job){
@@ -258,6 +259,50 @@ async function importFile(f){
     await load();
     showTools(`Imported ${r.added} item${r.added===1?'':'s'}${r.skipped?`, skipped ${r.skipped} already on your shelf`:''}.`);
   }catch(e){showTools(e.message)}
+}
+
+/* ---- review missing covers ---- */
+let rev=null;
+function startReview(){
+  const order=[view.cat,...Object.keys(CATS).filter(k=>k!==view.cat)];
+  const list=[...items.values()].filter(i=>!i.img&&!i.archived).sort((a,b)=>order.indexOf(a.cat)-order.indexOf(b.cat)||a.title.localeCompare(b.title,undefined,{sensitivity:'base'}));
+  rev={ids:list.map(i=>i.id),i:0,set:0,q:'',cands:null,loading:false,err:''};
+  reviewLoad();
+}
+const cleanQuery=t=>String(t||'').split('/')[0].replace(/\(.*?\)|\[.*?\]/g,' ').replace(/[*?]/g,' ').replace(/\btil\b/gi,'till').replace(/\s+/g,' ').trim();
+async function reviewLoad(q){
+  const st=rev;if(!st)return;
+  while(st.i<st.ids.length&&(!items.get(st.ids[st.i])||items.get(st.ids[st.i]).img))st.i++;
+  const it=items.get(st.ids[st.i]);
+  if(!it){drawReview();return}
+  st.q=q??cleanQuery(it.title);st.cands=null;st.loading=true;st.err='';drawReview();
+  try{const r=await api('/api/items/'+encodeURIComponent(it.id)+'/candidates?q='+encodeURIComponent(st.q));if(rev!==st)return;st.cands=r}
+  catch(e){if(rev!==st)return;st.err=e.message}
+  st.loading=false;drawReview();
+}
+function drawReview(){
+  const st=rev;if(!st)return;
+  const it=items.get(st.ids[st.i]);
+  if(!it){open(`<div class="dhead"><h2>${st.ids.length?'All done':'No missing covers'}</h2><button class="x" data-act="close" aria-label="Close">${xIcon}</button></div><p>${st.ids.length?`Added ${st.set} cover${st.set===1?'':'s'}.`:'Everything on your shelf has a cover.'}</p><div class="acts"><button class="btn pri" data-act="close">Done</button><button class="btn soft" data-act="tools">Back to tools</button></div>`);return}
+  const c=CATS[it.cat];
+  let body_='';
+  if(st.loading)body_='<p class="played">Searching…</p>';
+  else if(st.err)body_=`<p class="err">${esc(st.err)}</p>`;
+  else if(!st.cands?.length)body_='<p class="played">No covers found for that search. Try a shorter or different name, or skip it.</p>';
+  else body_=`<div class="cands">${st.cands.map((r,i)=>`<button type="button" data-cand="${i}"><img src="${esc(r.thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.closest('button').hidden=true"><b>${esc(r.title)}</b><small>${esc([r.source,r.year].filter(Boolean).join(' · '))}</small></button>`).join('')}</div>`;
+  open(`<div class="dhead"><span class="count">Missing cover ${st.i+1} of ${st.ids.length} · ${esc(c.label)}</span><button class="x" data-act="close" aria-label="Close">${xIcon}</button></div>
+  <h2>${esc(it.title)}</h2>
+  <div class="look"><div class="row"><input id="rq" type="search" enterkeyhint="search" value="${esc(st.q)}" autocomplete="off" aria-label="Search for a cover"><button type="button" class="btn pri" data-act="revSearch">Search</button></div><p class="hint">Tap the right cover to use it. Covers that won't load are hidden.</p></div>
+  ${body_}
+  <div class="acts"><button class="btn soft" data-act="revSkip">Skip</button><button class="btn soft" data-act="revPhoto" data-id="${esc(it.id)}">Use my own photo</button><button class="btn soft" data-act="close">Stop for now</button></div>`);
+}
+async function reviewPick(i){
+  const st=rev,it=items.get(st.ids[st.i]),r=st.cands?.[i];if(!it||!r)return;
+  st.loading=true;st.cands=null;drawReview();
+  try{
+    const saved=await api('/api/items/'+encodeURIComponent(it.id)+'/cover',{method:'POST',body:JSON.stringify({url:r.cover,steamAppId:r.steamAppId,year:r.year||null,sub:r.sub||''})});
+    items.set(saved.id,saved);renderGrid();st.set++;st.i++;reviewLoad();
+  }catch(e){st.loading=false;st.err=e.message+' Try another cover.';drawReview()}
 }
 
 /* ---- duplicates review ---- */
@@ -339,18 +384,23 @@ $('grid').addEventListener('click',e=>{const a=e.target.closest('[data-act]');if
 $('addBtn').addEventListener('click',()=>showForm());
 $('pickBtn').addEventListener('click',()=>pick());
 $('toolsBtn').addEventListener('click',()=>showTools());
-dlg.addEventListener('close',()=>{dupState=null;clearTimeout(spinT);clearTimeout(coverPoll);clearTimeout(steamPoll);delArm=null;if(draft?.preview)URL.revokeObjectURL(draft.preview);draft=null});
+dlg.addEventListener('close',()=>{dupState=null;rev=null;clearTimeout(spinT);clearTimeout(coverPoll);clearTimeout(steamPoll);delArm=null;if(draft?.preview)URL.revokeObjectURL(draft.preview);draft=null});
 body.addEventListener('click',e=>{
   const fc=e.target.closest('[data-fcat]');if(fc){syncDraft();if(draft.cat!==fc.dataset.fcat){draft.cat=fc.dataset.fcat;draft.results=null;draft.picked=-1;draft.lerr=''}drawForm();return}
   const fg=e.target.closest('[data-fg]');if(fg){const g=fg.dataset.fg,v=fg.dataset.v,a=draft.tags[g]||[];draft.tags[g]=a.includes(v)?a.filter(x=>x!==v):[...a,v];fg.setAttribute('aria-pressed',draft.tags[g].includes(v));return}
   const pk=e.target.closest('[data-pick]');if(pk){pickResult(Number(pk.dataset.pick));return}
+  const cd=e.target.closest('[data-cand]');if(cd&&rev){reviewPick(Number(cd.dataset.cand));return}
   const kp=e.target.closest('[data-keep]');if(kp&&dupState){dupState.pick=kp.dataset.keep;dupState.armed=false;drawDup();return}
   const a=e.target.closest('[data-act]');if(!a)return;const id=a.dataset.id;
   switch(a.dataset.act){
     case'close':close();break;
     case'covers':startCovers(false);break;
     case'dups':startDups();break;
-    case'tools':dupState=null;showTools();break;
+    case'review':startReview();break;
+    case'revSearch':reviewLoad($('rq')?.value||'');break;
+    case'revSkip':rev.i++;reviewLoad();break;
+    case'revPhoto':rev=null;showForm(id);break;
+    case'tools':dupState=null;rev=null;showTools();break;
     case'dupRemove':dupRemove();break;
     case'dupNot':dupNot();break;
     case'dupSkip':dupState.skipped++;dupState.i++;dupState.pick=null;dupState.armed=false;dupState.err='';drawDup();break;
@@ -367,7 +417,7 @@ body.addEventListener('click',e=>{
     case'del':del(id,a);break;
   }
 });
-body.addEventListener('keydown',e=>{if(e.target.id==='lq'&&e.key==='Enter'){e.preventDefault();lookup()}});
+body.addEventListener('keydown',e=>{if(e.target.id==='lq'&&e.key==='Enter'){e.preventDefault();lookup()}if(e.target.id==='rq'&&e.key==='Enter'){e.preventDefault();reviewLoad(e.target.value)}});
 const useFile=f=>{if(!f||!draft)return;syncDraft();if(draft.preview)URL.revokeObjectURL(draft.preview);draft.file=f;draft.remote=null;draft.preview=URL.createObjectURL(f);drawForm()};
 body.addEventListener('change',e=>{if(e.target.id==='dupMerge'&&dupState)dupState.merge=e.target.checked;if(e.target.id==='file')useFile(e.target.files?.[0]);if(e.target.id==='importFile'&&e.target.files?.[0])importFile(e.target.files[0])});
 document.addEventListener('paste',e=>{if(!draft)return;const f=[...(e.clipboardData?.files||[])].find(f=>f.type.startsWith('image/'));if(f){e.preventDefault();useFile(f)}});
@@ -383,7 +433,7 @@ async function load(first){
 }
 render();
 status('Loading your shelf…');
-api('/api/status').then(s=>{lookupOn=s.lookup||{};steamOn=!!s.steam;if(loaded)renderGrid()}).catch(()=>{});
+api('/api/status').then(s=>{lookupOn=s.lookup||{};steamOn=!!s.steam;steamGridOn=!!s.steamgrid;if(loaded)renderGrid()}).catch(()=>{});
 load(true);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)load()});
 setInterval(()=>{if(!document.hidden&&!draft)load()},30000);

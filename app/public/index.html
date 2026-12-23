@@ -164,6 +164,12 @@ form{display:grid;gap:16px}
 .dup[aria-checked=true] .keep{background:var(--acc);color:var(--on)}
 .check{display:flex;gap:10px;align-items:center;font-weight:600;min-height:44px}
 .check input{width:22px;height:22px;accent-color:var(--acc)}
+.cands{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(140px,40vw),1fr));gap:12px}
+.cands button{display:grid;gap:4px;text-align:left;padding:6px;border-radius:12px;border:2px solid transparent;background:var(--bg)}
+.cands button:hover,.cands button:focus-visible{border-color:var(--acc)}
+.cands img,.cands .noimg{width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:8px;background:var(--line);display:block}
+.cands b{font-size:14px;line-height:1.2}
+.cands small{font-size:13px;color:var(--mute);line-height:1.2}
 </style>
 <dialog id="dlg"><div class="dbody" id="dbody"></div></dialog>
 
