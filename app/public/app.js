@@ -4,7 +4,8 @@ const CATS={
     ['mode','Play style',['Co-op','Versus','Take turns','Party','Solo']],
     ['where','Where',['Couch','Online']],
     ['platform','Platform',['Switch','PlayStation','PC']],
-    ['len','Session',['Quick','One evening','Ongoing']]]},
+    ['len','Session',['Quick','One evening','Ongoing']],
+    ['format','Format',['Digital','Physical']]]},
   vinyl:{label:'Vinyl',one:'record',sub:'Artist',shape:'1/1',c:'var(--vinyl)',src:'Discogs',groups:[
     ['mood','Mood',['Chill','Romantic','Upbeat','Dance','Moody']],
     ['genre','Genre',['Jazz','Soul & R&B','Rock','Pop','Hip-hop','Electronic','Indie','Classical','Country','Other']],

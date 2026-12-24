@@ -482,7 +482,7 @@ const STEAM_TAGS = [
   [/^shared\/split screen$/i, { where: ['Couch'] }],
   [/^remote play together$/i, { where: ['Online'] }],
 ];
-const ORDER = { mode: ['Co-op', 'Versus', 'Take turns', 'Party', 'Solo'], where: ['Couch', 'Online'], platform: ['Switch', 'PlayStation', 'PC'] };
+const ORDER = { mode: ['Co-op', 'Versus', 'Take turns', 'Party', 'Solo'], where: ['Couch', 'Online'], platform: ['Switch', 'PlayStation', 'PC'], format: ['Digital', 'Physical'] };
 function mergeTags(a, b) {
   const out = JSON.parse(JSON.stringify(a || {}));
   for (const [k, vals] of Object.entries(b || {})) {
@@ -549,7 +549,7 @@ async function syncSteam() {
         } catch (e) { if (e.status === 503) throw e; }
         await new Promise(r => setTimeout(r, process.env.FAST ? 1 : 1600)); // Steam store allows about 200 lookups per 5 minutes
         if (d && d.type && d.type !== 'game') { steamJob.skipped++; continue; }
-        let tags = { platform: ['PC'] };
+        let tags = { platform: ['PC'], format: ['Digital'] };
         for (const c of d?.categories || []) for (const [re, t] of STEAM_TAGS) if (re.test(c.description)) tags = mergeTags(tags, t);
         const year = Number((d?.release_date?.date || '').match(/\d{4}/)?.[0]) || null;
         const genres = (d?.genres || []).map(x => x.description).filter(Boolean);
@@ -658,7 +658,7 @@ async function syncPsn() {
         const cur = items[id];
         items[id] = {
           ...cur,
-          tags: mergeTags(cur.tags, { platform: ['PlayStation'] }),
+          tags: mergeTags(cur.tags, { platform: ['PlayStation'], format: ['Digital'] }),
           psnIds: [...new Set([...(cur.psnIds || []), ...ids])].slice(0, 20),
           psnImage: cur.psnImage || image,
           psPlus: cur.psPlusManual ? cur.psPlus : plusOnly,
@@ -667,7 +667,7 @@ async function syncPsn() {
         };
         psnJob.matched++;
       } else {
-        const it = clean({ cat: 'games', title: g.name, tags: { platform: ['PlayStation'] }, psnIds: ids, psnImage: image, psPlus: plusOnly });
+        const it = clean({ cat: 'games', title: g.name, tags: { platform: ['PlayStation'], format: ['Digital'] }, psnIds: ids, psnImage: image, psPlus: plusOnly });
         id = newId();
         items[id] = it;
         byTitle.set(looseTitle(it.title), id);
@@ -910,6 +910,25 @@ const server = http.createServer(async (req, res) => {
     if (!res.headersSent) send(res, e.status || 500, { error: e.status ? e.message : 'Something went wrong on the server.' });
   }
 });
+
+// One-time changes to saved data. data/meta.json remembers which have run, so a later edit is never undone.
+{
+  const META = path.join(DATA, 'meta.json');
+  let meta = {};
+  try { meta = JSON.parse(fs.readFileSync(META, 'utf8')); } catch {}
+  if (!meta.formatDigital) {
+    // Every game already on the shelf starts out as Digital; fix individual ones by hand.
+    let n = 0;
+    for (const it of Object.values(items)) {
+      if (it.cat !== 'games' || (it.tags?.format || []).length) continue;
+      it.tags = { ...(it.tags || {}), format: ['Digital'] };
+      n++;
+    }
+    meta.formatDigital = Date.now();
+    fs.writeFileSync(META, JSON.stringify(meta));
+    if (n) { persist(); console.log(`Marked ${n} games as Digital.`); }
+  }
+}
 
 // Video games don't keep a studio name; clear any saved before this change.
 {
