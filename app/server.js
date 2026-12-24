@@ -904,7 +904,8 @@ const server = http.createServer(async (req, res) => {
 
     const file = path.normalize(path.join(PUB, p === '/' ? 'index.html' : p));
     if (!file.startsWith(PUB + path.sep)) return send(res, 404, 'Not found', 'text/plain');
-    return serveFile(res, file, p === '/' || p.endsWith('.html') ? 'no-cache' : 'public, max-age=3600');
+    // The app's own files always revalidate so an update shows on the next reload; icons can be cached.
+    return serveFile(res, file, /\.(png|svg|webmanifest)$/.test(p) ? 'public, max-age=86400' : 'no-cache');
   } catch (e) {
     if (!e.status) console.error(req.method, p, e);
     if (!res.headersSent) send(res, e.status || 500, { error: e.status ? e.message : 'Something went wrong on the server.' });
