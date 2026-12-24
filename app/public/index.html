@@ -131,6 +131,7 @@ form{display:grid;gap:16px}
 .seg{display:flex;gap:6px;flex-wrap:wrap}
 .grp{display:grid;gap:8px}
 .grp .seg .chip{background:var(--bg)}
+.grp .seg .chip[aria-pressed=true]{background:var(--acc);border-color:var(--acc);color:var(--on)}
 .two{display:grid;grid-template-columns:minmax(0,220px) minmax(0,1fr);gap:20px;align-items:start}
 @media(max-width:640px){.two{grid-template-columns:1fr}}
 .photo{display:grid;gap:8px}

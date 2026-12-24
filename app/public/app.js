@@ -121,7 +121,7 @@ function showForm(id){
   if(!id&&lookupOn[draft.cat])setTimeout(()=>$('lq')?.focus(),50);
 }
 function lookupHTML(d,c){
-  if(!lookupOn[d.cat])return`<p class="look hint">Lookup for ${esc(c.label.toLowerCase())} isn't set up yet. Add a ${esc(c.src)} key on the server to turn it on. You can still add a photo below.</p>`;
+  if(!lookupOn[d.cat])return`<p class="look hint">Lookup for ${esc(c.label.toLowerCase())} isn't set up yet. Add ${/^[AEIOU]/.test(c.src)?'an':'a'} ${esc(c.src)} key on the server to turn it on. You can still add a photo below.</p>`;
   let res='';
   if(d.looking)res='<p class="hint">Searching…</p>';
   else if(d.lerr)res=`<p class="err">${esc(d.lerr)}</p>`;
